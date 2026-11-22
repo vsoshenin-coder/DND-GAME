@@ -1,0 +1,14 @@
+{
+  "tracks": [
+    { "id": "tavern", "label": "Таверна" },
+    { "id": "sea", "label": "Ночное море" },
+    { "id": "fog", "label": "Густой туман" },
+    { "id": "danger", "label": "Опасность" }
+  ],
+  "effects": [
+    { "id": "bell", "label": "Колокол" },
+    { "id": "knock", "label": "Стук в дверь" },
+    { "id": "thunder", "label": "Гром и вспышка" },
+    { "id": "mist", "label": "Волна тумана" }
+  ]
+}
