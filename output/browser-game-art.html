@@ -1,0 +1,193 @@
+<div id="dnd-art-directions">
+  <div class="viz-row" role="group" aria-label="Графический стиль">
+    <button class="btn btn-primary" type="button" aria-pressed="true" data-style="ink">Чернильный атлас</button>
+    <button class="btn" type="button" aria-pressed="false" data-style="paper">Бумажный театр</button>
+    <button class="btn" type="button" aria-pressed="false" data-style="stained">Витраж</button>
+  </div>
+  <canvas width="720" height="340" role="img"></canvas>
+</div>
+<style>
+  #dnd-art-directions { display: grid; gap: calc(var(--font-size-base) * .75); }
+  #dnd-art-directions canvas { display: block; width: 100%; height: auto; }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('dnd-art-directions');
+  const canvas = root.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  const buttons = [...root.querySelectorAll('button')];
+  const describe = {
+    ink: 'Руины с неровным контуром и штриховкой, путник с цветным фонарём.',
+    paper: 'Те же руины, собранные из цветных слоёв бумаги, с тенью под каждым слоем.',
+    stained: 'Те же руины и путник, собранные из подсвеченных цветных сегментов с толстыми швами.'
+  };
+  const saved = window.openai?.widgetState?.privateContent?.style;
+  let style = Object.hasOwn(describe, saved) ? saved : 'ink';
+  const probe = document.createElement('span');
+  probe.hidden = true;
+  root.append(probe);
+
+  function draw() {
+    const color = (token, fallback) => {
+      probe.style.color = 'var(--' + token + ', ' + fallback + ')';
+      return getComputedStyle(probe).color;
+    };
+    const paper = color('background', 'white');
+    const ink = color('foreground', 'black');
+    const blue = color('blue', ink);
+    const warm = color('orange', ink);
+    const violet = color('purple', ink);
+    const green = color('green', ink);
+    const muted = color('muted', paper);
+    const isInk = style === 'ink';
+    const isPaper = style === 'paper';
+    const isGlass = style === 'stained';
+    let seed = 340;
+    const random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const path = (points, close) => {
+      ctx.beginPath();
+      points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+      if (close) ctx.closePath();
+    };
+    function wash(fill, alpha) {
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    function line(points, stroke, width, alpha = 1, close = false) {
+      path(points, close);
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = width;
+      ctx.strokeStyle = stroke;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    function piece(points, fill, alpha = .5, hatch = false) {
+      if (isPaper) {
+        path(points.map(([x, y]) => [x + 3, y + 6]), true);
+        wash(ink, .19);
+      }
+      path(points, true);
+      wash(paper, .98);
+      wash(isInk ? ink : fill, isInk ? alpha * .24 : alpha);
+      if (isInk && hatch) {
+        ctx.save();
+        ctx.clip();
+        const xs = points.map(p => p[0]);
+        const ys = points.map(p => p[1]);
+        for (let x = Math.min(...xs) - 5; x < Math.max(...xs) + 111; x += 6) {
+          const y = Math.min(...ys);
+          line([[x, y], [x - 110, Math.max(...ys) + 10]], ink, .75, .21);
+        }
+        ctx.restore();
+      }
+      if (!isPaper) line(points, ink, isGlass ? 3.6 : 1.2, isGlass ? .85 : .78, true);
+      if (isInk) {
+        line(points.map(([x, y]) => [x + random() * 3 - 1, y + random() * 3 - 1]), ink, .6, .43, true);
+      }
+    }
+    function circle(x, y, radius, fill, alpha) {
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      wash(fill, alpha);
+    }
+    ctx.fillStyle = paper;
+    ctx.fillRect(0, 0, 720, 340);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    if (isGlass) {
+      ctx.fillStyle = muted;
+      ctx.fillRect(0, 0, 720, 340);
+      piece([[0,0],[203,0],[282,123],[0,147]], violet, .32);
+      piece([[203,0],[493,0],[416,114],[282,123]], blue, .32);
+      piece([[493,0],[720,0],[720,160],[416,114]], blue, .24);
+      line([[0,75],[136,96],[203,0]], ink, 2.5, .6);
+      line([[493,0],[588,81],[720,57]], ink, 2.5, .6);
+    }
+    circle(525, 79, 45, isInk ? ink : warm, isInk ? .09 : .3);
+    circle(525, 79, 33, isInk ? ink : warm, isInk ? .06 : .26);
+    if (isInk || isGlass) {
+      ctx.lineWidth = isGlass ? 2.5 : .9;
+      ctx.strokeStyle = ink;
+      ctx.stroke();
+    }
+    piece([[0,175],[91,89],[136,121],[193,72],[251,135],[309,109],[402,180],[490,115],[553,152],[607,99],[720,159],[720,287],[0,287]], blue, .29);
+    piece([[0,210],[88,163],[157,189],[218,150],[291,210],[412,173],[472,200],[600,153],[720,207],[720,303],[0,303]], violet, .34);
+    piece([[0,249],[120,207],[233,230],[322,207],[431,236],[546,201],[637,226],[720,219],[720,340],[0,340]], green, .48, true);
+    piece([[270,340],[342,303],[392,266],[383,242],[354,218],[365,215],[408,240],[421,270],[404,299],[378,340]], warm, .36);
+    if (isGlass) line([[296,327],[398,287],[407,257],[385,233]], ink, 2, .7);
+
+    piece([[190,239],[214,217],[233,185],[263,190],[281,230],[256,246]], violet, .65, true);
+    piece([[462,246],[477,217],[503,210],[532,233],[517,251]], blue, .64, true);
+    piece([[270,243],[272,148],[280,120],[302,103],[337,89],[365,87],[392,93],[427,111],[449,141],[452,227],[414,240],[406,156],[395,135],[373,120],[350,119],[331,127],[313,149],[308,231]], blue, .61, true);
+    piece([[272,148],[254,145],[253,240],[270,243]], violet, .64, true);
+    piece([[272,148],[280,120],[302,103],[337,89],[365,87],[350,78],[322,82],[288,97],[267,115],[254,145]], warm, .48, true);
+    piece([[313,149],[331,127],[350,119],[373,120],[360,129],[342,142],[330,161],[325,225],[308,231]], violet, .74, true);
+    piece([[414,240],[452,227],[472,234],[437,252]], green, .64);
+    const seams = [
+      [[272,175],[289,176],[311,169]], [[270,205],[288,206],[309,200]],
+      [[289,176],[289,205]], [[280,120],[305,136],[313,149]], [[309,100],[331,127]],
+      [[345,89],[350,119]], [[383,91],[373,120]], [[418,106],[396,136]], [[437,124],[406,156]],
+      [[409,178],[432,170],[450,175]], [[430,170],[429,197]], [[411,206],[428,197],[451,198]]
+    ];
+    seams.forEach((s) => line(s, ink, isGlass ? 2.4 : 1, isPaper ? .42 : .71));
+
+    for (let i = 0; i < 120; i++) {
+      const x = random() * 720;
+      const y = 247 + random() * 93;
+      if ((x > 267 && x < 422) || isGlass) continue;
+      if (isInk || i % 3 === 0) line([[x, y], [x + 4 + random() * 12, y - 2]], ink, .85, isInk ? .28 : .23);
+    }
+    const trunks = [[80,252,95,11],[132,230,62,7],[631,251,93,13],[581,232,55,8],[658,265,59,8]];
+    for (const [x, y, height, width] of trunks) {
+      const points = [[x-width,y],[x-width/3,y-height*.53],[x+2,y-height],[x+width/2,y-height*.55],[x+width,y]];
+      piece(points, violet, .65, true);
+      const branches = [
+        [[x,y-height*.47],[x-height*.24,y-height*.66],[x-height*.32,y-height*.8]],
+        [[x+2,y-height*.56],[x+height*.26,y-height*.72],[x+height*.29,y-height*.89]],
+        [[x+1,y-height*.72],[x-height*.14,y-height*.88],[x-height*.13,y-height*.97]]
+      ];
+      branches.forEach(s => line(s, isInk ? ink : violet, isPaper ? 4 : 2.2, .78));
+    }
+    if (isInk) {
+      for (let i = 0; i < 490; i++) circle(random()*720, random()*340, .25 + random()*.7, ink, .12);
+      line([[204,209],[249,159],[263,96],[315,60],[375,62],[435,81],[469,125]], ink, .7, .27);
+    }
+    line([[370,313],[382,286],[389,285]], ink, 3.5);
+    line([[363,310],[366,286],[382,264],[394,267],[405,258]], ink, 3.3);
+    piece([[374,253],[386,252],[395,266],[386,282],[358,287],[368,267]], violet, .85, true);
+    piece([[373,255],[373,243],[379,235],[389,233],[395,241],[390,251],[383,255]], blue, .8);
+    line([[387,260],[400,268],[411,260]], ink, 2.6);
+    [24, 16, 10].forEach((radius, i) => circle(413, 268, radius, warm, .10 + i * .06));
+    path([[408,263],[417,263],[416,273],[409,273]], true);
+    wash(warm, 1);
+    line([[408,263],[417,263],[416,273],[409,273]], ink, 1.2, .8, true);
+    canvas.setAttribute('aria-label', describe[style]);
+  }
+
+  function select(next) {
+    style = next;
+    for (const button of buttons) {
+      const active = button.dataset.style === style;
+      button.setAttribute('aria-pressed', String(active));
+      button.classList.toggle('btn-primary', active);
+    }
+    draw();
+  }
+  for (const button of buttons) button.addEventListener('click', () => {
+    select(button.dataset.style);
+    window.openai?.setWidgetState?.({ privateContent: { style } })?.catch(() => {});
+  });
+  window.addEventListener('openai:set_globals', (event) => {
+    const next = event.detail?.globals?.widgetState?.privateContent?.style;
+    if (Object.hasOwn(describe, next)) select(next);
+    else draw();
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+  select(style);
+})();
+</script>

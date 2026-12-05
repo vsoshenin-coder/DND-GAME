@@ -8,6 +8,7 @@ import { Catalog, CatalogStory } from "./catalog.jsx";
 import { PartySetup } from "./partySetup.jsx";
 import { Sessions, sessionsPath } from "./sessions.jsx";
 import "./style.css";
+import "./tavernInterface.css";
 
 let worldModule;
 

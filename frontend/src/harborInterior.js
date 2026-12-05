@@ -1,30 +1,102 @@
 import {
-  BoxGeometry, CanvasTexture, CylinderGeometry, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial,
-  MeshStandardMaterial, PlaneGeometry, SRGBColorSpace,
+  BoxGeometry, BufferGeometry, CanvasTexture, CatmullRomCurve3, CylinderGeometry, EdgesGeometry, ExtrudeGeometry,
+  Float32BufferAttribute, Group, LatheGeometry, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial,
+  MeshStandardMaterial, ShadowMaterial, Shape, ShapeGeometry, SphereGeometry, SRGBColorSpace, TorusGeometry,
+  TubeGeometry, Vector2, Vector3,
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import layout from "./harborLayout.json";
+import { withPencilHatching } from "./pencilHatching.js";
+import { createHarborWind } from "./harborWind.js";
+import { harborMotionLayer } from "./harborRenderPass.js";
 
 export const harborWaterHeight = -0.61;
 
+function harborBase(width, depth, radius) {
+  const x = width / 2;
+  const z = depth / 2;
+  const shape = new Shape();
+  shape.moveTo(-x + radius, -z);
+  shape.lineTo(x - radius, -z);
+  shape.quadraticCurveTo(x, -z, x, -z + radius);
+  shape.lineTo(x, z - radius);
+  shape.quadraticCurveTo(x, z, x - radius, z);
+  shape.lineTo(-x + radius, z);
+  shape.quadraticCurveTo(-x, z, -x, z - radius);
+  shape.lineTo(-x, -z + radius);
+  shape.quadraticCurveTo(-x, -z, -x + radius, -z);
+  return shape;
+}
+
+function waterMaterial(map, time) {
+  const water = new MeshBasicMaterial({ map, toneMapped: false });
+  water.onBeforeCompile = (shader) => {
+    shader.uniforms.harborTime = time;
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float harborTime;")
+      .replace("#include <map_fragment>", `
+        vec2 surfaceUv = vMapUv;
+        surfaceUv.x += .0085 * sin(vMapUv.y * 53.0 - harborTime * 1.7)
+          + .003 * sin(vMapUv.y * 117.0 + harborTime * .9);
+        surfaceUv.y += .0085 * sin(vMapUv.x * 26.0 + vMapUv.y * 32.0 - harborTime * 1.3);
+        diffuseColor *= texture2D(map, surfaceUv);
+        float swell = sin(vMapUv.y * 54.0 + .86 * sin(vMapUv.x * 24.0 + harborTime * .31) - harborTime * 1.5);
+        diffuseColor.rgb *= 1.0 + swell * .117;
+        float glintPhase = surfaceUv.y * 139.0 + 1.5 * sin(surfaceUv.x * 30.0) - harborTime * 1.8;
+        float crest = smoothstep(.78, .995, sin(glintPhase));
+        float fragments = smoothstep(.56, .89, .5 + .5 * sin(surfaceUv.x * 88.0 - glintPhase * .38));
+        float glint = crest * fragments * (1.0 - smoothstep(.35, 1.4, fwidth(glintPhase)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.71, .66, .49), glint * .23);
+      `);
+  };
+  return water;
+}
+
+function foamMaterial(time) {
+  const foam = new MeshBasicMaterial({ color: "#e1dbb9", transparent: true, opacity: 0.60, depthWrite: false });
+  foam.onBeforeCompile = (shader) => {
+    shader.uniforms.harborTime = time;
+    const declarations = "#include <common>\nuniform float harborTime;\nvarying vec2 foamPoint;";
+    shader.vertexShader = shader.vertexShader.replace("#include <common>", declarations)
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+        foamPoint = position.xz;
+        transformed.x += .055 * sin(position.z * 1.7 + harborTime * 1.38);
+        transformed.z += .06 * sin(position.x * 1.4 + harborTime * 1.2);`);
+    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", declarations)
+      .replace("#include <opaque_fragment>", `
+        diffuseColor.a *= .57 + .39 * sin(dot(foamPoint, vec2(.93, 1.35)) - harborTime * 1.47);
+        #include <opaque_fragment>`);
+  };
+  return foam;
+}
+
 export function buildHarbor() {
   const room = new Group();
-  const shell = new Group();
-  const rim = new Group();
   const batches = new Map();
-  const matte = (color) => new MeshStandardMaterial({ color, roughness: 1, flatShading: true });
-  const stones = ["#adb0a0", "#bcb29a", "#c6b69b", "#a49c8a"].map(matte);
-  const foundations = matte("#596d6c");
-  const cobble = matte("#888e83");
-  const planks = ["#a17a56", "#b88d60", "#957052", "#c3976a"].map(matte);
-  const timber = matte("#5f4e44");
-  const rope = matte("#be9f77");
-  const plaster = matte("#ded0ab");
-  const ochre = matte("#c99e67");
-  const roofs = [matte("#a4584d"), matte("#53746d")];
-  const iron = matte("#35494c");
+  const edges = [];
+  const waterTime = { value: 0 };
+  const buoys = [];
+  const wind = createHarborWind();
+  wind.group.traverse((object) => object.layers.set(harborMotionLayer));
+  room.add(wind.group);
+  const matte = (color, strength = 0.19) =>
+    withPencilHatching(new MeshStandardMaterial({ color, roughness: 0.98 }), strength);
+  const stones = ["#b3aa96", "#bfb199", "#c4b395", "#aa9e8d"].map((color) => matte(color, 0.09));
+  const foundations = matte("#6e796e", 0.15);
+  const cobble = matte("#938b7b", 0.12);
+  const planks = ["#a58a70", "#b59575", "#9d8069", "#c1a17f"].map((color) => matte(color, 0.22));
+  const timber = matte("#6d5647", 0.27);
+  const rope = matte("#b79871", 0.23);
+  const cloth = matte("#a69573", 0.25);
+  const paintRed = matte("#ab6950", 0.19);
+  const chalk = matte("#d3c4a4", 0.16);
+  const plaster = matte("#dfcdb1", 0.11);
+  const ochre = matte("#c2a073");
+  const roofs = [matte("#9d675a", 0.24), matte("#647b70", 0.24)];
+  const iron = matte("#4b5751", 0.19);
+  const outlineMaterials = new Set([foundations, timber, plaster, ochre, iron, ...roofs]);
   const light = new MeshBasicMaterial({ color: "#ffca7c", toneMapped: false });
-  const foam = new MeshBasicMaterial({ color: "#88b6b0", transparent: true, opacity: 0.58, depthWrite: false });
+  const foam = foamMaterial(waterTime);
   const shade = new MeshBasicMaterial({ color: "#344548", transparent: true, opacity: 0.23, depthWrite: false });
   let seed = 4657;
   function random() {
@@ -34,6 +106,7 @@ export function buildHarbor() {
 
   function add(material, geometry, x, y, z, yaw = 0, roll = 0) {
     geometry.rotateZ(roll).rotateY(yaw).translate(x, y, z);
+    if (outlineMaterials.has(material)) edges.push(new EdgesGeometry(geometry, 32));
     const expanded = geometry.index ? geometry.toNonIndexed() : geometry;
     if (expanded !== geometry) geometry.dispose();
     if (!batches.has(material)) batches.set(material, []);
@@ -135,6 +208,75 @@ export function buildHarbor() {
     }
   }
 
+  function barrel(x, y, z, scale) {
+    const profile = [[0, 0], [.2, 0], [.237, .12], [.257, .32], [.241, .51], [.203, .6], [0, .6]]
+      .map(([r, h]) => new Vector2(r * scale, h * scale));
+    add(planks[0], new LatheGeometry(profile, 12), x, y, z);
+    for (const [radius, height] of [[.244, .13], [.249, .475]]) {
+      add(iron, new TorusGeometry(radius * scale, .022 * scale, 5, 12).rotateX(-Math.PI / 2),
+        x, y + height * scale, z);
+    }
+  }
+
+  function sack(x, y, z, scale, turn) {
+    const bag = new SphereGeometry(.26 * scale, 10, 7).scale(1.05, .76, .78);
+    add(cloth, bag, x, y + .17 * scale, z, turn, .12);
+    add(rope, new TorusGeometry(.059 * scale, .017 * scale, 5, 9).rotateX(-Math.PI / 2),
+      x + .087 * scale, y + .26 * scale, z + .032 * scale);
+  }
+
+  function lineRope(points, radius = .027) {
+    const curve = new CatmullRomCurve3(points.map((point) => new Vector3(...point)));
+    add(rope, new TubeGeometry(curve, Math.min(64, Math.max(12, points.length - 1)), radius, 5, false), 0, 0, 0);
+  }
+
+  function ropeCoil(x, y, z, radius) {
+    const points = Array.from({ length: 60 }, (_, i) => {
+      const progress = i / 59;
+      const angle = progress * Math.PI * 6.8;
+      const width = radius * (.39 + progress * .72);
+      return [x + Math.cos(angle) * width, y + .025 + Math.sin(angle * .5) * .012, z + Math.sin(angle) * width * .81];
+    });
+    points.push([x + radius * 1.36, y + .023, z + radius * .55]);
+    lineRope(points, .022);
+  }
+
+  function fishingNet(x, z) {
+    // The net hangs over the water, clear of the board's walkable surfaces.
+    for (const edge of [-.67, .67]) column(timber, x - .035, .12, z + edge, .048, 1.21, 6);
+    lineRope([[x, .70, z - .63], [x + .02, .61, z], [x, .7, z + .63]], .025);
+    const fibers = [];
+    const knot = (u, v) => [x + .035 + Math.sin(u * Math.PI) * .12 * v,
+      .69 - v * (.39 + Math.sin(u * Math.PI) * .23) - Math.sin(u * Math.PI) * .07,
+      z + (u - .5) * (1.24 - .30 * v)];
+    for (let row = 0; row < 5; row++) {
+      for (let column = 0; column < 10; column++) {
+        const u = column / 10;
+        const v = row / 5;
+        const nextU = (column + 1) / 10;
+        const nextV = (row + 1) / 5;
+        fibers.push(...knot(u, v), ...knot(nextU, nextV), ...knot(nextU, v), ...knot(u, nextV));
+      }
+    }
+    const geometry = new BufferGeometry();
+    geometry.setAttribute("position", new Float32BufferAttribute(fibers, 3));
+    const net = new LineSegments(geometry, new LineBasicMaterial({ color: "#826648", transparent: true, opacity: .81 }));
+    net.raycast = () => {};
+    room.add(net);
+  }
+
+  function buoy(x, z, phase) {
+    const marker = new Group();
+    const body = new Mesh(new SphereGeometry(.118, 10, 7).scale(1, 1.43, 1), paintRed);
+    const stripe = new Mesh(new TorusGeometry(.117, .026, 6, 12).rotateX(-Math.PI / 2), chalk);
+    stripe.position.y = .015;
+    marker.add(body, stripe);
+    marker.traverse((object) => object.layers.set(harborMotionLayer));
+    marker.position.set(x, harborWaterHeight + .09, z);
+    room.add(marker);
+    buoys.push({ marker, phase });
+  }
+
   function lantern(x, z) {
     column(timber, x, 1.28, z, 0.082, 2.56, 7);
     box(iron, x, 2.34, z, 0.37, 0.19, 0.37, 0.13);
@@ -167,40 +309,76 @@ export function buildHarbor() {
   box(timber, -5.612, 2.62, -1.23, 0.017, 0.085, 0.45);
   for (const [x, z, size, yaw] of [[-5.5, -3.55, 0.68, 0.13], [-5.96, -3.74, 0.49, -0.2],
     [-6.82, 4.19, 0.77, 0.15], [-6.16, 4.44, 0.55, 0.27], [5.8, -7.27, 0.55, -0.1],
-    [6.45, 4.25, 0.48, 0.17], [-4.95, 9.94, 0.72, -0.15], [-12.3, 2.7, 0.75, 0.16],
+    [6.45, 4.25, 0.48, 0.17],
     [-12.35, 0.84, 0.63, -0.15], [-11.87, 0.58, 0.45, 0.05], [-12.45, 6.37, 0.63, 0.23],
     [14.8, -0.46, 0.42, 0.11], [4, 1.58, 0.43, -0.19], [7.33, 11.48, 0.5, -0.18]]) crate(x, z, size, yaw);
   for (const [x, z] of [[-2.94, 8.2], [-2.95, -3.9], [9.98, -7.26], [7.22, 5.91],
     [-11.35, 3.07], [11.19, -2], [15.58, -0.34], [11.5, 13.65]]) lantern(x, z);
   for (const x of [-5.4, -5.0, -4.6]) box(ochre, x, 2.18, -3.72, 0.39, 0.1, 1.18, 0, -0.06);
   for (const x of [-5.94, -4.49]) column(timber, x, 1.07, -3.72, 0.064, 2.14, 7);
+  // Dress the existing cargo areas and edges so the walking routes stay usable.
+  barrel(-6.07, 0, 3.92, .74);
+  barrel(-12.4, 0, 2.66, .99);
+  barrel(-5.09, 0, 9.89, .93);
+  sack(-6.82, .79, 4.19, 1.08, .3);
+  sack(-12.35, .63, .85, .91, -.5);
+  sack(7.33, .50, 11.48, .82, .18);
+  ropeCoil(5.83, .55, -7.27, .18);
+  ropeCoil(6.45, .48, 4.25, .16);
+  ropeCoil(14.8, .42, -.46, .14);
+  fishingNet(-2.39, 7.07);
+  fishingNet(-2.39, -10.25);
+  buoy(5.35, -2.95, .7);
+  buoy(12.62, 6.62, 2.2);
+  buoy(-.42, 8.52, 4.1);
 
   const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 512;
+  canvas.width = canvas.height = 1024;
+  const size = canvas.width;
   const paint = canvas.getContext("2d");
-  const wash = paint.createLinearGradient(0, 512, 512, 0);
-  wash.addColorStop(0, "#548d8a");
-  wash.addColorStop(0.53, "#386f79");
-  wash.addColorStop(1, "#2a535f");
+  const wash = paint.createLinearGradient(0, size, size, 0);
+  wash.addColorStop(0, "#94a99a");
+  wash.addColorStop(0.53, "#78988e");
+  wash.addColorStop(1, "#658983");
   paint.fillStyle = wash;
-  paint.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 630; i++) {
-    const x = random() * 512, y = random() * 512;
-    const length = 1.2 + random() * 8.6;
-    paint.strokeStyle = i % 3 === 0 ? "rgba(226,238,205,.19)" : "rgba(144,200,191,.16)";
-    paint.lineWidth = 0.55 + random() * 1.3;
+  paint.fillRect(0, 0, size, size);
+  paint.fillStyle = "#e9dbb91d";
+  for (let i = 0; i < 25000; i++) paint.fillRect(random() * size, random() * size, 1.2, 1);
+  for (let i = 0; i < 1280; i++) {
+    const x = random() * size, y = random() * size;
+    const length = 4 + random() * 27;
+    paint.strokeStyle = i % 3 === 0 ? "#42696140" : "#ebdabc51";
+    paint.lineWidth = 0.55 + random() * 1.4;
     paint.beginPath();
     paint.moveTo(x, y);
-    paint.quadraticCurveTo(x + length * 0.5, y - 1.8, x + length, y - 0.3);
+    paint.quadraticCurveTo(x + length * 0.5, y - 1.4, x + length, y - 0.22);
     paint.stroke();
   }
   const waterTexture = new CanvasTexture(canvas);
   waterTexture.colorSpace = SRGBColorSpace;
   waterTexture.anisotropy = 4;
-  const water = new Mesh(new PlaneGeometry(126, 126), new MeshBasicMaterial({ map: waterTexture, toneMapped: false }));
+  const seaWidth = 40;
+  const seaDepth = 41;
+  const baseShape = harborBase(seaWidth, seaDepth, 1.6);
+  const surface = new ShapeGeometry(baseShape, 12);
+  const uv = surface.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / seaWidth + 0.5, uv.getY(i) / seaDepth + 0.5);
+  const water = new Mesh(surface, waterMaterial(waterTexture, waterTime));
+  water.layers.set(harborMotionLayer);
   water.rotation.x = -Math.PI / 2;
-  water.position.set(8, harborWaterHeight, 0);
-  room.add(water, shell, rim);
+  water.position.set(-1.1, harborWaterHeight, 0.9);
+  const seaShadows = new Mesh(surface.clone(), new ShadowMaterial({ color: "#3d534b", opacity: 0.23, depthWrite: false }));
+  seaShadows.layers.set(harborMotionLayer);
+  seaShadows.rotation.copy(water.rotation);
+  seaShadows.position.copy(water.position);
+  seaShadows.position.y += 0.012;
+  seaShadows.receiveShadow = true;
+  seaShadows.raycast = () => {};
+  const base = new Mesh(new ExtrudeGeometry(baseShape, { depth: 0.66, bevelEnabled: false, curveSegments: 12 }),
+    matte("#637b70", 0.14));
+  base.rotation.copy(water.rotation);
+  base.position.set(water.position.x, harborWaterHeight - 0.7, water.position.z);
+  room.add(base, water, seaShadows);
   const shore = [[-2.25, 0, 30, Math.PI / 2], [3.95, -4.91, 12.4, 0], [3.95, -8.11, 12.4, 0],
     [4.45, 9.3, 13.7, 0], [4.8, 12.29, 13.7, 0]];
   for (const { x, z, length, width, vertical } of docks) {
@@ -217,29 +395,49 @@ export function buildHarbor() {
         z + Math.sin(yaw) * offset + Math.cos(yaw) * drift, 0.16 + random() * 0.48, 0.004, 0.024 + random() * 0.023, yaw + random() * 0.19);
     }
   }
-  const headland = new MeshBasicMaterial({ color: "#3e6169" });
-  for (const [x, z, width, height] of [[2, -41, 8, 2.9], [12, -42, 12, 4], [25, -38, 15, 3.4], [-22, -34, 16, 2.8]]) {
-    const rock = new Mesh(new IcosahedronGeometry(1), headland);
-    rock.scale.set(width, height, 4.5);
-    rock.position.set(x, -1.7, z);
-    shell.add(rock);
-  }
   for (const [material, geometries] of batches) {
     const geometry = mergeGeometries(geometries);
     geometries.forEach((item) => item.dispose());
-    room.add(new Mesh(geometry, material));
+    const mesh = new Mesh(geometry, material);
+    if (material === foam) mesh.layers.set(harborMotionLayer);
+    mesh.castShadow = !material.transparent && material !== light;
+    mesh.receiveShadow = !material.transparent;
+    room.add(mesh);
   }
+  const contours = new LineSegments(mergeGeometries(edges),
+    new LineBasicMaterial({ color: "#493c33", transparent: true, opacity: 0.35, depthWrite: false }));
+  edges.forEach((geometry) => geometry.dispose());
+  contours.raycast = () => {};
+  room.add(contours);
 
   return {
-    room, shell, rim,
+    room,
+    addMooring(from, to) {
+      const dip = from.clone().lerp(to, .54);
+      dip.y -= .18;
+      const curve = new CatmullRomCurve3([from, dip, to]);
+      const line = new Mesh(new TubeGeometry(curve, 17, .026, 6, false), rope);
+      line.raycast = () => {};
+      room.add(line);
+    },
+    moveHarbor(seconds) {
+      waterTime.value = seconds;
+      wind.move(seconds);
+      for (const { marker, phase } of buoys) {
+        marker.position.y = harborWaterHeight + .09 + Math.sin(seconds * 1.57 + phase) * .064;
+        marker.rotation.z = Math.sin(seconds * 1.17 + phase) * .19;
+      }
+    },
+    hideWind() { wind.leaves.visible = false; },
     dispose() {
       const materials = new Set();
       room.traverse((item) => {
-        if (!item.isMesh) return;
+        if (!item.isMesh && !item.isLineSegments) return;
         item.geometry.dispose();
         materials.add(item.material);
       });
       materials.forEach((material) => material.dispose());
+      wind.leaves.dispose();
       waterTexture.dispose();
     },
   };

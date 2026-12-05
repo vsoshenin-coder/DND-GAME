@@ -23,6 +23,19 @@ function trackSample(id, pattern, t) {
 }
 
 function effectSample(id, t, noise) {
+  if (id === "lighthouse-drip") {
+    const echo = t < .16 ? 0 : .23 * wave(780, t - .16) * Math.exp(-(t - .16) * 13);
+    return .19 * (wave(960 - t * 560, t) * Math.exp(-t * 15) + echo);
+  }
+  if (id === "lighthouse-creak") {
+    const pressure = Math.sin(Math.PI * Math.min(1, t / .92)) ** 2;
+    return .14 * pressure * (wave(108 + 47 * t, t) * .44 + noise * (1.1 + .4 * wave(21, t)));
+  }
+  if (id === "lighthouse-murmur") {
+    const syllables = Math.max(0, wave(2.2, t)) ** 2;
+    const whisper = wave(99 + 9 * wave(1.7, t), t) + wave(238, t) * .31 + noise * 1.7;
+    return .048 * syllables * whisper;
+  }
   if (id === "bell") return 0.34 * (wave(446, t) + 0.31 * wave(1194, t) + 0.18 * wave(1663, t)) * Math.exp(-t * 3);
   if (id === "knock") {
     const elapsed = t % 0.18;

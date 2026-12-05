@@ -1,19 +1,22 @@
 import {
-  ACESFilmicToneMapping, BackSide, Box3, BoxGeometry, CanvasTexture, Color, CurvePath, CylinderGeometry,
-  DirectionalLight, DoubleSide, Fog, Group, HemisphereLight, LatheGeometry, LineCurve3, Mesh,
-  IcosahedronGeometry, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry,
-  PointLight, Quaternion, Raycaster, RepeatWrapping, Scene, Shape, ShapeGeometry, SRGBColorSpace, TextureLoader, TorusGeometry,
-  Vector2, Vector3, WebGLRenderer,
+  ACESFilmicToneMapping, Box3, BoxGeometry, CanvasTexture, CatmullRomCurve3, Color, CylinderGeometry,
+  DirectionalLight, DoubleSide, EdgesGeometry, Group, HemisphereLight, LatheGeometry,
+  LineBasicMaterial, LineSegments, Mesh,
+  IcosahedronGeometry, MeshBasicMaterial, MeshLambertMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry,
+  PointLight, Quaternion, Raycaster, RepeatWrapping, Scene, Shape, ShapeGeometry, SRGBColorSpace, TorusGeometry,
+  Spherical, TubeGeometry, Vector2, Vector3, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import avatarUrl from "./assets/low_poly_mccree.glb?url";
-import harborUrl from "./assets/tavern-harbor.jpg?url";
 import chefUrl from "./assets/harbor-chef.glb?url";
-import { harborCameraRoute } from "./harborCameras.js";
 import { buildHarbor, harborWaterHeight } from "./harborInterior.js";
+import { createHarborRenderPass, harborMotionLayer } from "./harborRenderPass.js";
 import { harborShips } from "./harborShips.js";
+import { makeActor } from "./stageActor.js";
 import { stageMovement } from "./tavernMovement.js";
+import { withPencilHatching } from "./pencilHatching.js";
+import { createTavernScenery } from "./tavernScenery.js";
 
 function randomGenerator() {
   let seed = 73129;
@@ -178,6 +181,47 @@ function seaChart() {
   });
 }
 
+function foldedCurtain(side, width, top, length) {
+  const cloth = new PlaneGeometry(1, 1, 22, 16);
+  const points = cloth.attributes.position;
+  for (let i = 0; i < points.count; i++) {
+    const across = points.getX(i) + 0.5;
+    const down = 0.5 - points.getY(i);
+    const gathering = Math.exp(-((down - 0.61) ** 2) / 0.035);
+    const drapeWidth = width * (1 - 0.57 * gathering + 0.12 * down);
+    const phase = across * 8 * Math.PI + Math.sin(down * 5 + side) * 0.45;
+    const x = side * width * 0.47 * Math.sin(down * Math.PI) + (across - 0.5) * drapeWidth;
+    const y = top - down * length + Math.cos(phase) * down ** 5 * width * 0.08;
+    const z = Math.cos(phase) * width * 0.16 * (1 - 0.59 * gathering) + Math.sin(down * Math.PI) * width * 0.13;
+    points.setXYZ(i, x, y, z);
+  }
+  cloth.computeVertexNormals();
+  return cloth;
+}
+
+function ledgerPage() {
+  return paintedTexture(224, 256, (ctx, width, height) => {
+    ctx.fillStyle = "#dbbf8e";
+    ctx.fillRect(0, 0, width, height);
+    ctx.strokeStyle = "#806550";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(13, 14, width - 26, height - 28);
+    ctx.fillStyle = "#554237";
+    ctx.font = "italic 22px Georgia";
+    ctx.fillText("Счёт", 25, 45);
+    ctx.strokeStyle = "#886954";
+    for (let row = 0; row < 7; row++) {
+      const y = 66 + row * 22;
+      ctx.beginPath();
+      ctx.moveTo(27, y);
+      ctx.lineTo(133 + Math.sin(row * 2.8) * 24, y);
+      ctx.moveTo(169, y);
+      ctx.lineTo(195 - row % 3 * 5, y);
+      ctx.stroke();
+    }
+  });
+}
+
 function buildInterior() {
   const room = new Group();
   const random = randomGenerator();
@@ -188,6 +232,7 @@ function buildInterior() {
   limewash.wrapS = limewash.wrapT = RepeatWrapping;
   const sign = tavernSign();
   const chart = seaChart();
+  const ledger = ledgerPage();
   const shadow = paintedTexture(96, 96, (ctx) => {
     const fade = ctx.createRadialGradient(48, 48, 3, 48, 48, 47);
     fade.addColorStop(0, "rgba(19,12,11,.75)");
@@ -196,37 +241,64 @@ function buildInterior() {
     ctx.fillStyle = fade;
     ctx.fillRect(0, 0, 96, 96);
   });
-  const wood = (color) => new MeshStandardMaterial({ color, map: grain, roughness: 0.92 });
-  const matte = (color) => new MeshStandardMaterial({ color, roughness: 0.89 });
-  const boards = ["#86674c", "#8d6c4f", "#806148", "#916f53", "#84674e", "#937355"].map(wood);
-  const timber = wood("#4d392d");
-  const ceiling = wood("#604936");
-  const edge = wood("#a68357");
-  const dark = wood("#513b2e");
-  const furniture = wood("#79563b");
-  const wall = new MeshStandardMaterial({ color: "#e5cfac", map: limewash, roughness: 0.97 });
-  const wallBoards = ["#3d514c", "#40554e", "#455a53"].map(wood);
-  const cloth = matte("#663936");
-  const shutter = wood("#44625c");
-  const base = matte("#302a27");
+  const wood = (color, hatching = 0.27) =>
+    withPencilHatching(new MeshStandardMaterial({ color, map: grain, roughness: 0.98 }), hatching);
+  const matte = (color, hatching = 0.21) =>
+    withPencilHatching(new MeshStandardMaterial({ color, roughness: 0.95 }), hatching);
+  const boards = ["#ad957d", "#b8a084", "#a38a73", "#b49a7e", "#a99278", "#b39b82"]
+    .map((color) => wood(color, 0.145));
+  const timber = wood("#6e5443");
+  const edge = wood("#a18364");
+  const dark = wood("#705646");
+  const furniture = wood("#907055", 0.27);
+  const wall = withPencilHatching(new MeshStandardMaterial({
+    color: "#d8c6ad", map: limewash, roughness: 0.99,
+  }), 0.11);
+  const wallBoards = ["#5d6a5e", "#627164", "#69776a"].map((color) => wood(color, 0.16));
+  const cloth = matte("#824f46", 0.25);
+  const stageCurtain = matte("#70433d", 0.27);
+  stageCurtain.side = DoubleSide;
+  const windowCurtain = matte("#c0aa82", 0.17);
+  windowCurtain.side = DoubleSide;
+  const shutter = wood("#627566");
+  const base = matte("#695243", 0.16);
   const iron = matte("#3d3c3d");
   const brass = matte("#ab8d60");
   const ceramic = matte("#b7aa8a");
+  const crockery = matte("#806858", 0.28);
+  const bread = matte("#c49859", 0.19);
+  const flour = matte("#e0c290", 0.10);
+  const linen = matte("#a0775d", 0.23);
+  const bookLeather = matte("#604738", 0.23);
   const skins = [matte("#547067"), matte("#9a6445"), matte("#6e423c")];
   const flame = new MeshBasicMaterial({ color: "#ffd68c", toneMapped: false });
-  const backdrop = new MeshBasicMaterial({ color: "#cc9168", side: BackSide, toneMapped: false });
   const plaque = new MeshStandardMaterial({ map: sign, roughness: 0.92 });
   const chartMaterial = new MeshStandardMaterial({ map: chart, roughness: 0.96 });
-  const rug = matte("#455953");
-  const rugTrim = matte("#a98c62");
+  const ledgerMaterial = new MeshStandardMaterial({ map: ledger, roughness: 0.96 });
+  const rug = matte("#76695d");
+  const rugTrim = matte("#be9d73");
   const contact = new MeshBasicMaterial({ map: shadow, transparent: true, depthWrite: false, side: DoubleSide });
+  const outline = new LineBasicMaterial({ color: "#45352d", transparent: true, opacity: 0.38, depthWrite: false });
+  const outlineBatches = new Map();
+  const undecorated = new Set([wall, contact, chartMaterial, ledgerMaterial,
+    plaque, flame, stageCurtain, windowCurtain, ...wallBoards]);
   const batches = new Map();
-  const wallBatches = new Map();
+  const farWallBatches = new Map();
+  const shutters = [];
   let targetBatches = batches;
   const vertical = new Vector3(0, 1, 0);
 
   function add(geometry, material, x, y, z) {
     geometry.translate(x, y, z);
+    if (!undecorated.has(material)) {
+      const edges = new EdgesGeometry(geometry, 32);
+      if (edges.attributes.position.count) {
+        if (!outlineBatches.has(targetBatches)) outlineBatches.set(targetBatches, []);
+        outlineBatches.get(targetBatches).push(edges);
+      } else {
+        edges.dispose();
+      }
+    }
     if (geometry.index) {
       const expanded = geometry.toNonIndexed();
       geometry.dispose();
@@ -302,6 +374,35 @@ function buildInterior() {
     add(new TorusGeometry(0.035, 0.013, 5, 8), ceramic, x + 0.068, y + 0.068, z);
   }
 
+  function pitcher(x, y, z, color = crockery, scale = 1, yaw = 0) {
+    const profile = [[0, 0], [0.105, 0], [0.15, 0.035], [0.172, 0.13], [0.148, 0.24],
+      [0.086, 0.29], [0.073, 0.34], [0.092, 0.37], [0.079, 0.378], [0.065, 0.335]]
+      .map(([r, height]) => new Vector2(r, height));
+    const handle = new CatmullRomCurve3([[0.08, 0.32], [0.201, 0.319], [0.22, 0.244], [0.147, 0.157]]
+      .map(([dx, dy]) => new Vector3(dx, dy, 0)));
+    add(new LatheGeometry(profile, 20).scale(scale, scale, scale), color, x, y, z);
+    add(new TubeGeometry(handle, 13, 0.019, 6, false).scale(scale, scale, scale).rotateY(yaw), color, x, y, z);
+  }
+
+  function breadBoard(x, y, z, yaw) {
+    box(furniture, x, y + 0.018, z, 0.45, 0.034, 0.29, yaw);
+    const loaf = new IcosahedronGeometry(0.17, 1).scale(1.09, 0.49, 0.69).rotateY(yaw);
+    add(loaf, bread, x, y + 0.084, z);
+    for (const shift of [-0.06, 0.022, 0.088]) {
+      box(flour, x + Math.cos(yaw) * shift, y + 0.155 - Math.abs(shift) * 0.13,
+        z - Math.sin(yaw) * shift, 0.018, 0.006, 0.081, yaw + 0.22);
+    }
+  }
+
+  function openLedger(x, y, z) {
+    box(bookLeather, x, y + 0.019, z, 0.37, 0.038, 0.52, -0.15);
+    box(ceramic, x, y + 0.043, z, 0.342, 0.022, 0.49, -0.15);
+    add(new PlaneGeometry(0.324, 0.474).rotateX(-Math.PI / 2).rotateY(-0.15), ledgerMaterial, x, y + 0.055, z);
+    const quill = new IcosahedronGeometry(0.1, 0).scale(1.48, 0.065, 0.23).rotateY(-0.58);
+    add(quill, flour, x - 0.19, y + 0.032, z + 0.18);
+    cylinder(iron, x + 0.245, y + 0.028, z - 0.116, 0.035, 0.044, 0.056, 8);
+  }
+
   function table(x, z, round = false) {
     shade(x, z, 3.2, 2.5);
     if (round) {
@@ -352,7 +453,7 @@ function buildInterior() {
   const windowTop = 2.7;
 
   function wallRun(length, openings, place) {
-    const seams = [...new Set([0, 0.27, 0.54, 0.81, 1.08, windowBottom, windowTop, 3.68,
+    const seams = [...new Set([0, 0.27, 0.54, 0.81, 1.08, 3.68,
       ...openings.flatMap(({ bottom, top }) => [bottom, top])])].sort((a, b) => a - b);
     function section(bottom, top, material, depth) {
       const y = (bottom + top) / 2;
@@ -373,49 +474,71 @@ function buildInterior() {
     section(3.51, 3.69, timber, 0.26);
   }
 
-  function openWindow(at, place) {
+  function openWindow(x, z, yaw) {
+    function place(geometry, material, dx, dy, dz) {
+      geometry.translate(dx, dy, dz).rotateY(yaw);
+      add(geometry, material, x, 0, z);
+    }
+    const frame = (material, dx, dy, dz, w, h, d, turn = 0) =>
+      place(new BoxGeometry(w, h, d).rotateY(turn), material, dx, dy, dz);
     const middle = (windowBottom + windowTop) / 2;
-    for (const y of [windowBottom, windowTop]) place(edge, at, y, 1.62, 0.11, 0.32);
+    frame(edge, 0, windowBottom, 0.10, 1.73, 0.12, 0.49);
+    frame(timber, 0, windowTop, 0, 1.63, 0.13, 0.34);
+    frame(edge, 0, middle, -0.055, 0.067, 1.35, 0.14);
+    frame(edge, 0, middle + 0.125, -0.02, 1.42, 0.063, 0.12);
+    place(new CylinderGeometry(0.025, 0.025, 1.9, 8).rotateZ(Math.PI / 2), iron, 0, windowTop + 0.21, 0.28);
     for (const direction of [-1, 1]) {
-      place(timber, at + direction * 0.73, middle, 0.12, 1.35, 0.31);
-      place(shutter, at + direction * 1.04, middle, 0.47, 1.21, 0.13, direction * 0.24);
-      for (const offset of [-0.37, 0.39]) place(iron, at + direction * 1.01, middle + offset, 0.3, 0.045, 0.17, direction * 0.24);
+      frame(timber, direction * 0.731, middle, 0, 0.12, 1.35, 0.31);
+      const hinge = new Group();
+      hinge.position.set(x + direction * 0.712 * Math.cos(yaw), middle,
+        z - direction * 0.712 * Math.sin(yaw));
+      const panel = new Group();
+      function part(material, px, py, pz, w, h, d) {
+        const mesh = new Mesh(new BoxGeometry(w, h, d), material);
+        mesh.position.set(px, py, pz);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        panel.add(mesh);
+      }
+      part(shutter, -direction * 0.346, 0, -0.05, 0.692, 1.24, 0.075);
+      for (const offset of [-0.37, 0.39]) {
+        part(iron, -direction * 0.19, offset, 0, 0.29, 0.037, 0.025);
+      }
+      for (const offset of [0.19, 0.36, 0.53]) {
+        part(wallBoards[0], -direction * offset, 0, -0.005, 0.016, 1.22, 0.022);
+      }
+      hinge.add(panel);
+      room.add(hinge);
+      shutters.push({ hinge, yaw, direction });
+      place(new IcosahedronGeometry(0.042, 1), brass, direction * 0.96, windowTop + 0.21, 0.28);
+      place(foldedCurtain(direction, 0.41, windowTop + 0.17, 1.59),
+        windowCurtain, direction * 0.688, 0, 0.28);
+      place(new TorusGeometry(0.081, 0.013, 6, 12).rotateX(Math.PI / 2), brass,
+        direction * 0.87, windowTop + 0.17 - 0.61 * 1.59, 0.312);
     }
   }
 
   const rearWindows = [-4.7, -2.45, 4.63];
   const rightWindows = [-2.75, 2.95];
   const windowOpening = (at) => ({ at, width: 1.43, bottom: windowBottom, top: windowTop });
-  targetBatches = wallBatches;
+  targetBatches = farWallBatches;
   wallRun(13, [...rearWindows.map(windowOpening), { at: 0.9, width: 1.42, bottom: 0, top: 2.61 }]
     .sort((a, b) => a.at - b.at), (material, x, y, w, h, d) => box(material, x, y, back, w, h, d));
   wallRun(10.7, rightWindows.map(windowOpening), (material, z, y, w, h, d) => box(material, side, y, z, d, h, w));
-  wallRun(10.96, [], (material, z, y, w, h, d) => box(material, -6.46, y, z, d, h, w));
-  wallRun(13.08, [], (material, x, y, w, h, d) => box(material, x, y, 5.46, w, h, d));
-  for (const x of rearWindows) {
-    openWindow(x, (material, xx, y, w, h, d, yaw) => box(material, xx, y, back + 0.12, w, h, d, yaw));
-  }
-  for (const z of rightWindows) {
-    openWindow(z, (material, zz, y, w, h, d, yaw) => box(material, side - 0.12, y, zz, d, h, w, yaw));
-  }
+  for (const x of rearWindows) openWindow(x, back + 0.135, 0);
+  for (const z of rightWindows) openWindow(side - 0.135, z, -Math.PI / 2);
+  pitcher(4.23, windowBottom + 0.06, back + 0.31, ceramic, 0.72, 0.8);
+  pitcher(side - 0.33, windowBottom + 0.06, 3.38, skins[1], 0.62, -0.4);
   for (const x of [-6.36, -1.36, 2.23, 6.33]) box(timber, x, 1.82, back + 0.12, 0.23, 3.62, 0.32);
   for (const z of [-4.9, -1.45, 1.15, 5.15]) box(timber, side - 0.12, 1.83, z, 0.28, 3.65, 0.22);
-  for (const z of [-5.13, -1.7, 1.72, 5.22]) box(timber, -6.31, 1.83, z, 0.27, 3.65, 0.21);
-  for (const x of [-5.9, -2.4, 2.4, 5.9]) box(timber, x, 1.85, 5.34, 0.19, 3.7, 0.18);
-  for (let x = -6.24; x < 6.45; x += 0.48) box(ceiling, x, 3.76, 0, 0.48, 0.18, 10.99);
-  box(timber, -6.32, 2.1, 0.02, 0.105, 1.2, 1.69);
-  plane(chartMaterial, -6.261, 2.1, 0.02, 1.54, 1.06, Math.PI / 2);
-  for (const z of [-4.45, -2.12, 0.6, 3.85]) {
-    const overRearWall = z === -4.45;
-    box(timber, overRearWall ? 0 : 4.95, 3.68, z, overRearWall ? 13.13 : 3.1, 0.2, 0.23, -0.016);
-    beam(timber, [5.3, 3.57, z], [6.25, 2.71, z], 0.16);
-  }
   box(dark, 0.9, 1.31, back + 0.025, 1.43, 2.65, 0.24);
   for (let i = 0; i < 7; i++) box(boards[i % boards.length], 0.32 + i * 0.193, 1.25, back + 0.18, 0.183, 2.41, 0.13);
   for (const x of [0.13, 1.67]) box(timber, x, 1.34, back + 0.23, 0.14, 2.67, 0.28);
   box(timber, 0.9, 2.63, back + 0.23, 1.65, 0.22, 0.28);
   for (const y of [0.64, 1.94]) box(iron, 0.73, y, back + 0.26, 0.83, 0.063, 0.03);
   add(new TorusGeometry(0.08, 0.016, 6, 12), brass, 1.29, 1.25, back + 0.3);
+  box(timber, 2.47, 2.27, back + 0.15, 1.14, 0.87, 0.09);
+  plane(chartMaterial, 2.47, 2.27, back + 0.198, 1.04, 0.77);
   targetBatches = batches;
 
   // The stage and instruments remain visible in the tabletop view.
@@ -423,9 +546,12 @@ function buildInterior() {
   for (let i = 0; i < 13; i++) box(boards[i % boards.length], -5.3 + i * 0.334, 0.38, -3.74, 0.32, 0.055, 2.95);
   box(edge, -3.29, 0.29, -2.25, 4.41, 0.13, 0.16);
   box(furniture, -3.29, 0.12, -1.96, 1.52, 0.23, 0.45);
-  targetBatches = wallBatches;
-  for (const x of [-5.26, -1.39]) {
-    for (let j = 0; j < 6; j++) box(cloth, x + (j - 2.5) * 0.09, 1.89, -4.93 + Math.sin(j * 2) * 0.05, 0.11, 2.82, 0.085);
+  targetBatches = farWallBatches;
+  for (const direction of [-1, 1]) {
+    const x = -3.32 + direction * 1.93;
+    add(foldedCurtain(direction, 0.65, 3.25, 2.78), stageCurtain, x, 0, -4.76);
+    add(new TorusGeometry(0.135, 0.021, 7, 14).rotateX(Math.PI / 2), brass,
+      x + direction * 0.29, 1.554, -4.686);
   }
   box(timber, -3.32, 3.27, -4.9, 4.48, 0.1, 0.15);
   targetBatches = batches;
@@ -452,7 +578,7 @@ function buildInterior() {
     cylinder(edge, 3.63, 0.67, z, 0.25, 0.24, 0.105);
     cylinder(timber, 3.63, 0.32, z, 0.09, 0.14, 0.66, 7);
   }
-  targetBatches = wallBatches;
+  targetBatches = farWallBatches;
   for (const y of [0.8, 1.48, 2.14]) {
     box(timber, 6.02, y, -0.31, 0.54, 0.08, 2.6);
     for (let i = 0; i < 10; i++) {
@@ -466,6 +592,10 @@ function buildInterior() {
     [5.56, -4.67, 0.78, 0.89], [5.71, 4.61, 1.18, 0], [-5.72, -1.18, 1, 0]]) barrel(x, z, scale, floor);
   for (const z of [-2.63, -0.78, 0.31, 1.37]) mug(4.21, 1.21, z);
   bottle(4.83, 1.21, 1.39, skins[0]);
+  pitcher(4.6, 1.2, 1.79, ceramic, 1.24, 1.4);
+  openLedger(4.61, 1.2, 0.14);
+  box(linen, 4.48, 1.208, -1.98, 0.56, 0.013, 0.33, -0.12);
+  breadBoard(4.51, 1.215, -1.96, -0.22);
 
   box(rug, 0.67, 0.009, -1.58, 2.84, 0.018, 2.37);
   for (const x of [-0.66, 2]) box(rugTrim, x, 0.021, -1.58, 0.057, 0.006, 2.19);
@@ -479,81 +609,70 @@ function buildInterior() {
   table(0.67, -1.62, true);
   table(-2.69, 3.42, true);
   table(1.06, 2.71);
+  pitcher(-3.42, 1, 0.19, skins[0], 1.08, 0.7);
+  breadBoard(-2.65, 1, 0.3, -0.35);
+  pitcher(0.89, 1, -1.49, ceramic, 0.97, 2.1);
+  breadBoard(-2.88, 1, 3.32, 0.34);
+  box(linen, 0.82, 1.005, 2.73, 0.64, 0.014, 0.87, 0.06);
+  pitcher(0.71, 1.013, 2.66, skins[1], 1.18, 0.4);
 
-  targetBatches = wallBatches;
   for (const [x, y, z] of [[-3.55, 2.99, -2.68], [0.71, 2.99, 0.57], [-2.9, 2.99, 3.82], [4.63, 2.9, 0.56]]) {
-    lantern(x, y, z, true);
-    lamp(x, y - 0.2, z, 21, 5.5);
+    lamp(x, y - 0.2, z, 9.5, 5.5);
   }
-  lamp(-3.1, 2.4, -3.85, 20, 5.5, "#ffc58e");
-  lamp(5.75, 2.25, -0.4, 23, 5.5, "#ffd3a1");
-  lamp(-3.7, 2.43, -4.79, 12, 5.5, "#f3bb95");
-  lamp(5.62, 2.35, 2.95, 13, 4.5, "#dfc4af");
+  lantern(5.85, 1.42, 4.46);
+  lamp(5.85, 1.47, 4.46, 7, 2.8);
+  lamp(-3.1, 2.4, -3.85, 12, 5.5, "#ffc58e");
+  lamp(4.96, 2.55, -0.3, 10, 4.6, "#ffd3a1");
+  lamp(5.85, 2.31, 3.02, 7, 4.5, "#e1cfc2");
 
-  const shell = new Group();
-  shell.visible = false;
-  // One exterior wraps both window walls, so the view shifts as the camera moves.
-  const panorama = new Mesh(new CylinderGeometry(16, 16, 21, 48, 1, true, -0.48, 5.08), backdrop);
-  panorama.position.y = 1.72;
-  shell.add(panorama);
-  for (const [target, geometryBatches] of [[room, batches], [shell, wallBatches]]) {
+  const scenery = createTavernScenery(randomGenerator(), {
+    rear: rearWindows, side: rightWindows, back, right: side, bottom: windowBottom, top: windowTop,
+  });
+  room.add(scenery.group);
+  for (const geometryBatches of [batches, farWallBatches]) {
     for (const [material, geometries] of geometryBatches) {
       const merged = mergeGeometries(geometries);
       geometries.forEach((geometry) => geometry.dispose());
-      target.add(new Mesh(merged, material));
+      const mesh = new Mesh(merged, material);
+      mesh.castShadow = material !== contact && material !== flame;
+      mesh.receiveShadow = material !== contact;
+      room.add(mesh);
+    }
+    const edges = outlineBatches.get(geometryBatches);
+    if (edges?.length) {
+      const strokes = new LineSegments(mergeGeometries(edges), outline);
+      edges.forEach((geometry) => geometry.dispose());
+      // Drawn contours should not affect clicks or occlude waypoint labels.
+      strokes.raycast = () => {};
+      room.add(strokes);
     }
   }
-  for (const z of [-2.68, 0.57, 3.82]) {
-    const beam = new Mesh(new BoxGeometry(12.9, 0.25, 0.24), timber);
-    beam.position.set(0, 3.59, z);
-    shell.add(beam);
+  const roofShade = new Mesh(new BoxGeometry(13.15, 0.18, 11.02),
+    new MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+  roofShade.position.set(0, 3.76, 0);
+  roofShade.castShadow = true;
+  roofShade.raycast = () => {};
+  room.add(roofShade);
+  function setShutterAngle(amount) {
+    for (const { hinge, yaw, direction } of shutters) hinge.rotation.y = yaw - direction * amount * 2.92;
   }
-  const rim = new Group();
-  for (const [x, z, width, depth] of [[0, back, 13.04, 0.24], [side, 0, 0.24, 10.74]]) {
-    const segment = new Mesh(new BoxGeometry(width, 0.24, depth), timber);
-    segment.position.set(x, 0.096, z);
-    rim.add(segment);
-  }
-  room.add(shell, rim);
+  setShutterAngle(1);
   return {
     room,
-    shell,
-    rim,
-    backdrop,
+    scenery,
+    setShutterAngle,
     dispose() {
+      scenery.dispose();
       disposeProp(room);
-      for (const texture of [grain, limewash, sign, chart, shadow]) texture.dispose();
+      for (const texture of [grain, limewash, sign, chart, ledger, shadow]) texture.dispose();
     },
   };
-}
-
-function makeActor(color, own) {
-  const actor = new Group();
-  const outfit = new MeshStandardMaterial({ color, roughness: 0.86 });
-  const leather = new MeshStandardMaterial({ color: "#3b2c2e", roughness: 0.94 });
-  const brass = new MeshStandardMaterial({ color: own ? "#d3b474" : "#6c6153", roughness: 0.72 });
-  const skin = new MeshStandardMaterial({ color: "#b9795a", roughness: 0.93 });
-  const piece = (geometry, material, x, y, z) => {
-    const mesh = new Mesh(geometry, material);
-    mesh.position.set(x, y, z);
-    actor.add(mesh);
-  };
-  piece(new CylinderGeometry(0.31, 0.34, 0.068, 16), brass, 0, 0.036, 0);
-  piece(new CylinderGeometry(0.24, 0.29, 0.74, 7), outfit, 0, 0.71, 0);
-  piece(new BoxGeometry(0.44, 0.14, 0.3), leather, 0, 0.71, 0.018);
-  piece(new IcosahedronGeometry(0.19, 1), skin, 0, 1.23, 0.018);
-  piece(new CylinderGeometry(0.12, 0.21, 0.2, 7), outfit, 0, 1.32, -0.035);
-  for (const side of [-1, 1]) {
-    piece(new BoxGeometry(0.12, 0.3, 0.15), leather, side * 0.124, 0.23, 0.015);
-    piece(new BoxGeometry(0.14, 0.35, 0.18), outfit, side * 0.24, 0.855, 0.035);
-  }
-  return actor;
 }
 
 function disposeProp(prop, disposeTextures = false) {
   const materials = new Set();
   prop.traverse((object) => {
-    if (!object.isMesh) return;
+    if (!object.isMesh && !object.isLineSegments) return;
     object.geometry.dispose();
     for (const material of [object.material].flat()) materials.add(material);
   });
@@ -605,37 +724,65 @@ async function loadPlayerAvatar(signal) {
   return avatar;
 }
 
-export function createTavernInterior(host, { immersive, harbor, viewpoints, onUnavailable, onInteract, onProject }) {
+export function createTavernInterior(host, { immersive, harbor, viewpoints, onUnavailable, onInteract, onProject, onHarborMotionChange }) {
   const movement = stageMovement(harbor);
-  const renderer = new WebGLRenderer({ antialias: true, powerPreference: "low-power" });
+  const renderer = new WebGLRenderer({ antialias: true, powerPreference: harbor ? "high-performance" : "low-power" });
   renderer.toneMapping = ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.06;
   const scene = new Scene();
-  scene.background = new Color(harbor ? "#416471" : "#20191a");
-  if (harbor) scene.fog = new Fog(scene.background, 34, 63);
-  scene.add(new HemisphereLight(harbor ? "#dae7df" : "#e8dccf", harbor ? "#5f6e70" : "#7d6b58", 1.44));
-  const light = new DirectionalLight("#f4d1aa", harbor ? 1.65 : 1.22);
-  light.position.set(-5, 8, 7);
+  scene.background = new Color("#e9ddc7");
+  const ambient = new HemisphereLight("#f7ead8", "#93816f", harbor ? 1.72 : 1.58);
+  scene.add(ambient);
+  const light = new DirectionalLight("#f6e1c4", harbor ? 1.65 : 1.35);
+  light.position.set(-5, 10, 7);
   scene.add(light);
+  const shadowLight = harbor ? light : new DirectionalLight("#ffedce", 2.17);
+  if (harbor) shadowLight.position.set(-14, 33, 12);
+  else {
+    shadowLight.position.set(-6.5, 11.6, -23.2);
+    scene.add(shadowLight);
+  }
+  shadowLight.castShadow = true;
+  const shadowSize = harbor ? 29 : 9.5;
+  shadowLight.shadow.mapSize.set(1536, 1536);
+  shadowLight.shadow.bias = -0.00015;
+  shadowLight.shadow.normalBias = harbor ? 0.035 : 0.018;
+  Object.assign(shadowLight.shadow.camera, {
+    left: -shadowSize, right: shadowSize, top: shadowSize, bottom: -shadowSize, near: 0.5, far: harbor ? 76 : 44,
+  });
+  shadowLight.shadow.camera.updateProjectionMatrix();
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = true;
   const interior = harbor ? buildHarbor() : buildInterior();
   scene.add(interior.room);
 
   const camera = new PerspectiveCamera(44, 1, 0.09, harbor ? 112 : 80);
-  const home = harbor ? new Vector3(25, 34, 35) : new Vector3(-9.2, 10.7, 12.6);
-  const target = harbor ? new Vector3(-1.8, 0, 2.6) : new Vector3(0, 0.69, -0.23);
+  const harborPass = harbor ? createHarborRenderPass(renderer, scene, camera) : null;
+  if (harbor) {
+    ambient.layers.enable(harborMotionLayer);
+    light.layers.enable(harborMotionLayer);
+    camera.layers.enable(harborMotionLayer);
+  }
+  const initialView = viewpoints[0];
+  const target = new Vector3(...initialView.target);
+  const home = new Vector3(...initialView.offset).add(target);
   const canvas = renderer.domElement;
-  canvas.setAttribute("aria-label", harbor ? "Трёхмерный вид гавани Мирана" : "Трёхмерный вид таверны «Большой Сом»");
+  canvas.setAttribute("aria-label", `Диорама ${harbor ? "пирса Мирана" : "таверны «Большой Сом»"}. Перетащите для поворота, прокрутите для приближения.`);
   host.append(canvas);
   const controls = new OrbitControls(camera, canvas);
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   if (immersive) canvas.tabIndex = 0;
   controls.enablePan = false;
-  controls.minDistance = harbor ? 15 : 8;
-  controls.maxDistance = harbor ? 66 : 22;
+  controls.minDistance = harbor ? 12 : 5.7;
+  controls.maxDistance = harbor ? 72 : 26;
   controls.minPolarAngle = 0.65;
-  controls.maxPolarAngle = 1.29;
-  controls.minAzimuthAngle = harbor ? -0.55 : -1.08;
-  controls.maxAzimuthAngle = harbor ? 1.34 : 0.31;
+  controls.maxPolarAngle = 1.22;
+  controls.minAzimuthAngle = harbor ? -0.42 : -1.08;
+  controls.maxAzimuthAngle = harbor ? 1.35 : 0.22;
   controls.rotateSpeed = 0.55;
+  controls.enableDamping = !reducedMotion.matches;
+  controls.dampingFactor = 0.11;
   camera.position.copy(home);
   controls.target.copy(target);
   controls.update();
@@ -643,33 +790,33 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
 
   const actors = new Group();
   scene.add(actors);
-  const initialView = viewpoints[0];
-  const inside = new Vector3(...initialView.position);
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const aim = new Vector3();
   const projected = new Vector3();
   const pointer = new Vector2();
   const raycaster = new Raycaster();
-  const sightRay = new Raycaster();
-  const sightDirection = new Vector3();
-  const floorPoints = viewpoints.map(({ id, position, marker }) => {
-    const [x, z] = marker ?? [position[0], position[2]];
-    return { id, anchor: new Vector3(x, 0.075, z), position };
-  });
+  if (harbor) raycaster.layers.enable(harborMotionLayer);
   const palette = ["#437a75", "#7b493d", "#6b537b", "#6b7744", "#3c607c", "#854e61", "#726647", "#506658"];
   const assetRequest = new AbortController();
   const mooredShips = new Group();
+  const floatingShips = [];
   if (harbor) interior.room.add(mooredShips);
   let chef = null;
   let ownActor = null;
   let avatar = null;
   let actorKey = "";
-  let inHall = immersive;
-  let yaw = initialView.yaw;
-  let pitch = initialView.pitch;
   let travelFrame = 0;
+  let orbitFrame = 0;
+  let zoomFrame = 0;
+  let zoomTarget = 0;
+  const orbitOffset = new Vector3();
+  let shutterFrame = 0;
+  let shutterAmount = 1;
   let actorFrame = 0;
   let lastWalkTime = 0;
+  let harborMotionTime = 0;
+  let lastHarborFrame = 0;
+  let harborFrame = 0;
+  let harborMotionEnabled = true;
+  let projectionDirty = false;
   const motions = new Map();
   let gesture = null;
 
@@ -735,62 +882,70 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
     return true;
   }
 
-  function moveLook(dx, dy) {
-    yaw -= dx * 0.005;
-    pitch = Math.max(-0.85, Math.min(0.45, pitch + dy * 0.005));
-    applyInsideView();
-    draw();
-  }
-
-  function applyInsideView() {
-    camera.position.copy(inside);
-    if (camera.aspect < 0.75) camera.position.z += 0.35;
-    aim.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
-    camera.lookAt(aim.add(camera.position));
-  }
-
   function stopTravel() {
     cancelAnimationFrame(travelFrame);
     travelFrame = 0;
   }
 
-  function moveToViewpoint(viewpoint) {
-    if (!inHall) return;
+  function moveToViewpoint(viewpoint, duration = 850) {
     stopTravel();
-    const destination = new Vector3(...viewpoint.position);
-    if (reducedMotion.matches) {
-      inside.copy(destination);
-      yaw = viewpoint.yaw;
-      pitch = viewpoint.pitch;
-      applyInsideView();
-      draw();
-      return;
-    }
-    const origin = inside.clone();
-    const path = new CurvePath();
-    const points = harbor
-      ? [origin, ...harborCameraRoute(origin, viewpoint.id).map((position) => new Vector3(...position))]
-      : [origin, destination];
-    for (let index = 1; index < points.length; index++) {
-      path.add(new LineCurve3(points[index - 1], points[index]));
-    }
-    const startYaw = yaw;
-    const startPitch = pitch;
-    const yawDelta = Math.atan2(Math.sin(viewpoint.yaw - yaw), Math.cos(viewpoint.yaw - yaw));
-    const duration = harbor ? Math.max(560, Math.min(2400, path.getLength() * 86)) : 560;
+    stopZoom();
+    cancelAnimationFrame(orbitFrame);
+    orbitFrame = 0;
+    const from = controls.target.clone();
+    const to = new Vector3(...viewpoint.target);
+    const start = new Spherical().setFromVector3(orbitOffset.subVectors(camera.position, from));
+    const end = new Spherical().setFromVector3(orbitOffset.set(...viewpoint.offset));
+    end.theta = Math.max(controls.minAzimuthAngle, Math.min(controls.maxAzimuthAngle, end.theta));
+    end.phi = Math.max(controls.minPolarAngle, Math.min(controls.maxPolarAngle, end.phi));
+    const orbit = new Spherical();
     let started;
     function advance(time) {
       started ??= time;
-      const progress = Math.min(1, (time - started) / duration);
-      const eased = progress * progress * (3 - 2 * progress);
-      path.getPoint(eased, inside);
-      yaw = startYaw + yawDelta * eased;
-      pitch = startPitch + (viewpoint.pitch - startPitch) * eased;
-      applyInsideView();
+      const progress = reducedMotion.matches ? 1 : Math.min(1, (time - started) / duration);
+      const eased = progress ** 3 * (10 + progress * (-15 + progress * 6));
+      controls.target.lerpVectors(from, to, eased);
+      orbit.set(start.radius + (end.radius - start.radius) * eased,
+        start.phi + (end.phi - start.phi) * eased, start.theta + (end.theta - start.theta) * eased);
+      camera.position.copy(controls.target).add(orbitOffset.setFromSpherical(orbit));
       travelFrame = progress < 1 ? requestAnimationFrame(advance) : 0;
-      draw();
+      if (!controls.update()) draw();
     }
-    travelFrame = requestAnimationFrame(advance);
+    if (reducedMotion.matches) advance(performance.now());
+    else travelFrame = requestAnimationFrame(advance);
+  }
+
+  function stopZoom() {
+    cancelAnimationFrame(zoomFrame);
+    zoomFrame = 0;
+  }
+
+  function zoomBy(amount) {
+    stopTravel();
+    const radius = camera.position.distanceTo(controls.target);
+    zoomTarget = Math.min(controls.maxDistance, Math.max(controls.minDistance,
+      (zoomFrame ? zoomTarget : radius) * amount));
+    if (zoomFrame) return;
+    let last = performance.now();
+    function advance(time) {
+      orbitOffset.subVectors(camera.position, controls.target);
+      const length = orbitOffset.length();
+      const blend = 1 - Math.exp(-Math.max(1, time - last) / 75);
+      const done = reducedMotion.matches || Math.abs(length - zoomTarget) < 0.008;
+      last = time;
+      camera.position.copy(controls.target).add(orbitOffset.setLength(done ? zoomTarget : length + (zoomTarget - length) * blend));
+      zoomFrame = done ? 0 : requestAnimationFrame(advance);
+      if (!controls.update()) draw();
+    }
+    if (reducedMotion.matches) advance(last);
+    else zoomFrame = requestAnimationFrame(advance);
+  }
+
+  function zoomWithWheel(event) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? host.clientHeight : 1);
+    zoomBy(Math.exp(Math.max(-300, Math.min(300, pixels)) * 0.00155));
   }
 
   function projectProp(id, object, verticalOffset) {
@@ -801,36 +956,102 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
       Math.abs(projected.x) < 0.939 && Math.abs(projected.y) < 0.9 && Math.abs(projected.z) < 1];
   }
 
-  function projectWaypoints() {
-    const obstacles = interior.room.children.filter((object) => object.visible && !object.material?.transparent);
-    const edgeCount = { left: 0, right: 0 };
-    return floorPoints.map(({ id, anchor, position }) => {
-      projected.copy(anchor).project(camera);
-      const inFrame = Math.abs(projected.x) < 0.93 && Math.abs(projected.y) < 0.88 && Math.abs(projected.z) < 1;
-      const nearby = inHall && Math.hypot(inside.x - position[0], inside.z - position[2]) < 0.8;
-      if (nearby || travelFrame) return [id, 0, 0, false, ""];
-      if (inFrame) {
-        sightDirection.subVectors(anchor, camera.position);
-        sightRay.far = sightDirection.length() - 0.06;
-        sightRay.set(camera.position, sightDirection.normalize());
-        if (sightRay.intersectObjects(obstacles, true).length === 0) {
-          return [id, (projected.x + 1) * 50, (1 - projected.y) * 50, true, ""];
-        }
+  function renderScene() {
+    const now = performance.now();
+    if (!reducedMotion.matches) interior.scenery?.move(now);
+    if (harbor && harborMotionEnabled && !document.hidden) {
+      if (lastHarborFrame) harborMotionTime += Math.min((now - lastHarborFrame) / 1000, 0.35);
+      lastHarborFrame = now;
+      interior.moveHarbor(harborMotionTime);
+      for (const { ship, restHeight, phase, amplitude } of floatingShips) {
+        ship.position.y = restHeight + Math.sin(harborMotionTime * 1.49 + phase) * amplitude;
+        ship.rotation.x = Math.sin(harborMotionTime * 1.06 + phase) * 0.012;
+        ship.rotation.z = Math.cos(harborMotionTime * 1.23 + phase) * 0.009;
       }
-      if (!inHall) return [id, 0, 0, false, ""];
-      const azimuth = Math.atan2(anchor.x - inside.x, inside.z - anchor.z) - yaw;
-      const side = Math.atan2(Math.sin(azimuth), Math.cos(azimuth)) < 0 ? "left" : "right";
-      return [id, side === "left" ? 0 : 100, 44 + edgeCount[side]++ * 9, true, side];
-    });
-  }
-
-  function draw() {
-    renderer.render(scene, camera);
+    }
+    if (harborPass) harborPass.draw(projectionDirty);
+    else renderer.render(scene, camera);
+    if (!projectionDirty) return;
+    projectionDirty = false;
+    host.toggleAttribute("data-detail", camera.position.distanceTo(controls.target) < (harbor ? 40 : 16.2));
     if (immersive) {
       const positions = actors.children.map((actor) =>
         projectProp(actor.userData.playerId, actor, actor === ownActor && avatar ? 1.83 : 1.48));
-      onProject(positions, projectWaypoints());
+      onProject(positions);
     }
+  }
+
+  function stopHarborMotion() {
+    cancelAnimationFrame(harborFrame);
+    harborFrame = 0;
+    lastHarborFrame = 0;
+  }
+
+  function canAnimateHarbor() {
+    return harbor && immersive && harborMotionEnabled && !document.hidden && !renderer.getContext().isContextLost();
+  }
+
+  function scheduleHarborMotion() {
+    if (harborFrame || !canAnimateHarbor()) return;
+    harborFrame = requestAnimationFrame(animateHarbor);
+  }
+
+  function animateHarbor() {
+    harborFrame = 0;
+    if (!canAnimateHarbor()) {
+      lastHarborFrame = 0;
+      return;
+    }
+    renderScene();
+    harborFrame = requestAnimationFrame(animateHarbor);
+  }
+
+  function syncHarborMotion() {
+    if (!harbor) return;
+    onHarborMotionChange?.(harborMotionEnabled);
+    if (harborMotionEnabled) scheduleHarborMotion();
+    else {
+      stopHarborMotion();
+      interior.hideWind();
+      if (!document.hidden && !renderer.getContext().isContextLost()) renderScene();
+    }
+  }
+
+  function setHarborMotion(enabled) {
+    harborMotionEnabled = enabled;
+    syncHarborMotion();
+  }
+
+  function draw() {
+    projectionDirty = true;
+    if (!harborFrame) renderScene();
+  }
+
+  function orbitChanged() {
+    if (controls.enableDamping && !orbitFrame && !travelFrame && !zoomFrame) {
+      orbitFrame = requestAnimationFrame(() => {
+        orbitFrame = 0;
+        controls.update();
+      });
+    }
+    draw();
+  }
+
+  function setShutters(open) {
+    if (!interior.setShutterAngle) return;
+    cancelAnimationFrame(shutterFrame);
+    const from = shutterAmount;
+    const to = Number(open);
+    const start = performance.now();
+    function advance(time) {
+      const progress = reducedMotion.matches ? 1 : Math.min(1, Math.max(0, time - start) / 450);
+      shutterAmount = from + (to - from) * progress * progress * (3 - 2 * progress);
+      interior.setShutterAngle(shutterAmount);
+      renderer.shadowMap.needsUpdate = true;
+      shutterFrame = progress < 1 ? requestAnimationFrame(advance) : 0;
+      draw();
+    }
+    advance(start);
   }
 
   function fit() {
@@ -838,27 +1059,12 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
     const height = host.clientHeight;
     if (!width || !height) return;
     camera.aspect = width / height;
-    const overviewFov = Math.min(harbor ? 103 : 95, Math.max(44, Math.atan(Math.tan(Math.PI / 6) / camera.aspect) * 360 / Math.PI));
-    camera.fov = inHall ? (camera.aspect < 0.75 ? 90 : Math.max(63, 85 - camera.aspect * 13)) : overviewFov;
-    if (inHall) applyInsideView();
+    camera.fov = Math.min(harbor ? 103 : 95, Math.max(44, Math.atan(Math.tan(Math.PI / 6) / camera.aspect) * 360 / Math.PI));
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, width < 500 ? 1.25 : 1.5));
     renderer.setSize(width, height, false);
+    harborPass?.resize();
     draw();
-  }
-
-  function setCamera(insideHall) {
-    stopTravel();
-    inHall = insideHall;
-    if (harbor) {
-      scene.fog.near = insideHall ? 34 : 48;
-      scene.fog.far = insideHall ? 63 : 86;
-    }
-    interior.shell.visible = insideHall;
-    interior.rim.visible = !insideHall;
-    controls.enabled = !insideHall;
-    if (!insideHall) controls.reset();
-    fit();
   }
 
   function pick(event) {
@@ -877,14 +1083,10 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
       gesture = null;
       return;
     }
-    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY, dragged: false };
-    if (inHall) {
-      if (travelFrame) {
-        stopTravel();
-        draw();
-      }
-      canvas.setPointerCapture(event.pointerId);
-    }
+    gesture = { id: event.pointerId, startX: event.clientX, startY: event.clientY, dragged: false };
+
+    stopTravel();
+    stopZoom();
   }
 
   function pointerMove(event) {
@@ -895,9 +1097,6 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
     if (gesture.id !== event.pointerId) return;
     if (!gesture.dragged && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) <= 6) return;
     gesture.dragged = true;
-    if (inHall) moveLook(event.clientX - gesture.x, event.clientY - gesture.y);
-    gesture.x = event.clientX;
-    gesture.y = event.clientY;
   }
 
   function pointerEnd(event) {
@@ -911,40 +1110,53 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
   function clearHover() { canvas.classList.remove("tavern-interactive"); }
 
   function lookWithKey(event) {
-    if (!inHall) return;
-    const direction = { ArrowLeft: [22, 0], ArrowRight: [-22, 0], ArrowUp: [0, 22], ArrowDown: [0, -22] }[event.key];
-    if (!direction) return;
+    if (event.key === "+" || event.key === "=" || event.key === "-") {
+      event.preventDefault();
+      zoomBy(event.key === "-" ? 1.19 : 0.84);
+      return;
+    }
+    const rotation = { ArrowLeft: [-0.16, 0], ArrowRight: [0.16, 0], ArrowUp: [0, -0.12], ArrowDown: [0, 0.12] }[event.key];
+    if (!rotation) return;
     event.preventDefault();
-    stopTravel();
-    moveLook(...direction);
+    const pose = new Spherical().setFromVector3(orbitOffset.subVectors(camera.position, controls.target));
+    pose.theta += rotation[0];
+    pose.phi += rotation[1];
+    moveToViewpoint({ target: controls.target.toArray(), offset: orbitOffset.setFromSpherical(pose).toArray() }, 245);
   }
 
   const listeners = { pointerdown: pointerDown, pointermove: pointerMove, pointerup: pointerEnd,
     pointercancel: pointerEnd, pointerleave: clearHover, keydown: lookWithKey };
   if (immersive) {
     for (const [event, handler] of Object.entries(listeners)) canvas.addEventListener(event, handler);
-    setCamera(true);
   }
+  canvas.addEventListener("wheel", zoomWithWheel, { capture: true, passive: false });
   const contextLost = (event) => {
     event.preventDefault();
     stopTravel();
+    stopZoom();
+    cancelAnimationFrame(orbitFrame);
+    cancelAnimationFrame(shutterFrame);
     stopWalking();
+    stopHarborMotion();
     onUnavailable();
   };
   canvas.addEventListener("webglcontextlost", contextLost);
-  controls.addEventListener("change", draw);
+  controls.addEventListener("change", orbitChanged);
   const resize = new ResizeObserver(fit);
   resize.observe(host);
   fit();
-  const harborTexture = immersive && !harbor ? new TextureLoader().load(harborUrl, (texture) => {
-    if (assetRequest.signal.aborted) return;
-    texture.colorSpace = SRGBColorSpace;
-    texture.anisotropy = 4;
-    interior.backdrop.color.set("#ffffff");
-    interior.backdrop.map = texture;
-    interior.backdrop.needsUpdate = true;
-    if (inHall) draw();
-  }) : null;
+  function motionPreferenceChanged() {
+    controls.enableDamping = !reducedMotion.matches;
+  }
+  reducedMotion.addEventListener("change", motionPreferenceChanged);
+  function visibilityChanged() {
+    if (document.hidden) stopHarborMotion();
+    else scheduleHarborMotion();
+  }
+  if (harbor) {
+    document.addEventListener("visibilitychange", visibilityChanged);
+    syncHarborMotion();
+  }
 
   function placeAvatar() {
     if (!ownActor || !avatar) return;
@@ -971,7 +1183,7 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
     draw();
   }
 
-  async function placeShip({ url, position: [x, z], length, yaw, waterline, title }) {
+  async function placeShip({ url, position: [x, z], length, yaw, waterline, title, moorings = [], shadeLift = 0 }) {
     const { loadIslandGltf } = await import("./islandGltf.js");
     if (assetRequest.signal.aborted) return;
     const model = await loadIslandGltf(url, assetRequest.signal, { draco: true });
@@ -983,14 +1195,6 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
     const ship = new Group();
     ship.name = title;
     ship.add(model.scene);
-    model.scene.traverse((object) => {
-      if (!object.isMesh) return;
-      for (const material of [object.material].flat()) {
-        if (!material.isMeshStandardMaterial) continue;
-        material.metalness = Math.min(material.metalness, 0.15);
-        material.roughness = Math.max(material.roughness, 0.65);
-      }
-    });
     ship.rotation.y = yaw;
     const bounds = new Box3().setFromObject(ship, true);
     const center = bounds.getCenter(new Vector3());
@@ -998,7 +1202,52 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
     const scale = length / Math.max(size.x, size.z);
     ship.scale.setScalar(scale);
     ship.position.set(x - center.x * scale, harborWaterHeight - waterline * scale, z - center.z * scale);
+    const painted = new Map();
+    const inkTint = new Color("#beae93");
+    const worldScale = new Vector3();
+    model.scene.traverse((object) => {
+      if (!object.isMesh) return;
+      object.castShadow = true;
+      object.receiveShadow = true;
+      function paint(material) {
+        if (!material.isMeshStandardMaterial) return material;
+        if (painted.has(material)) return painted.get(material);
+        const matte = new MeshLambertMaterial({
+          color: material.color.clone().lerp(inkTint, 0.16),
+          map: material.map,
+          normalMap: material.normalMap,
+          normalScale: material.normalScale,
+          aoMap: material.aoMap,
+          aoMapIntensity: material.aoMapIntensity,
+          emissive: shadeLift ? inkTint : material.emissive,
+          emissiveMap: material.emissiveMap,
+          emissiveIntensity: shadeLift || material.emissiveIntensity,
+          transparent: material.transparent,
+          opacity: material.opacity,
+          alphaTest: material.alphaTest,
+          depthWrite: material.depthWrite,
+          side: material.side,
+          vertexColors: material.vertexColors,
+        });
+        object.getWorldScale(worldScale);
+        withPencilHatching(matte, 0.16, Math.max(worldScale.x, worldScale.y, worldScale.z));
+        painted.set(material, matte);
+        return matte;
+      }
+      object.material = Array.isArray(object.material) ? object.material.map(paint) : paint(object.material);
+    });
+    for (const material of painted.keys()) material.dispose();
     mooredShips.add(ship);
+    ship.updateMatrixWorld(true);
+    for (const point of moorings) {
+      const from = new Vector3(...point);
+      const cast = new Raycaster(from, new Vector3(0, 0, -1), 0.24, 9);
+      const [hull] = cast.intersectObject(ship, true);
+      if (hull) interior.addMooring(from, hull.point);
+    }
+    ship.traverse((object) => object.layers.set(harborMotionLayer));
+    floatingShips.push({ ship, restHeight: ship.position.y, phase: x * 0.77 + z * 0.61, amplitude: length > 6 ? .055 : .085 });
+    renderer.shadowMap.needsUpdate = true;
     draw();
   }
 
@@ -1020,8 +1269,9 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
     }).catch(() => {});
   }
   return {
-    reset() { controls.reset(); },
-    setCamera,
+    reset() { moveToViewpoint(initialView); },
+    setHarborMotion,
+    setShutters,
     moveToViewpoint,
     setActors(players, playerId) {
       if (!immersive) return;
@@ -1057,18 +1307,24 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
     },
     dispose() {
       stopTravel();
+      stopZoom();
+      cancelAnimationFrame(orbitFrame);
+      cancelAnimationFrame(shutterFrame);
+      reducedMotion.removeEventListener("change", motionPreferenceChanged);
+      if (harbor) document.removeEventListener("visibilitychange", visibilityChanged);
       stopWalking();
+      stopHarborMotion();
       resize.disconnect();
-      controls.removeEventListener("change", draw);
+      controls.removeEventListener("change", orbitChanged);
       controls.dispose();
       canvas.removeEventListener("webglcontextlost", contextLost);
+      canvas.removeEventListener("wheel", zoomWithWheel, true);
       if (immersive) for (const [event, handler] of Object.entries(listeners)) canvas.removeEventListener(event, handler);
       assetRequest.abort();
       if (harbor) {
         mooredShips.removeFromParent();
         disposeProp(mooredShips, true);
       }
-      harborTexture?.dispose();
       if (chef) {
         chef.removeFromParent();
         disposeProp(chef, true);
@@ -1076,6 +1332,8 @@ export function createTavernInterior(host, { immersive, harbor, viewpoints, onUn
       if (avatar && !avatar.parent) disposeProp(avatar);
       disposeProp(actors);
       interior.dispose();
+      harborPass?.dispose();
+      shadowLight.shadow.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       canvas.remove();

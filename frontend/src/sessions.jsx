@@ -71,7 +71,7 @@ function PlayerList({ players }) {
   ) : <p>Ведущий пока никого не добавил.</p>;
 }
 
-function SessionControl({ data, busy, updateScene, addPlayers, updateMedia }) {
+function SessionControl({ data, busy, updateScene, revealSinger, addPlayers, updateMedia }) {
   const [preview, setPreview] = useState(null);
   const index = preview ?? data.currentScene;
   const scene = data.scenes[index];
@@ -102,6 +102,12 @@ function SessionControl({ data, busy, updateScene, addPlayers, updateMedia }) {
         </div>
         {index !== data.currentScene && (
           <button className="session-button" type="button" disabled={busy} onClick={() => updateScene(index)}>Показать игрокам</button>
+        )}
+        {index === data.currentScene && scene.visual === "lighthouse-interior" && (
+          <button className="session-button" type="button" disabled={busy}
+            onClick={() => revealSinger(!data.scene.singerRevealed)}>
+            {data.scene.singerRevealed ? "Скрыть Певчего" : "Показать Певчего"}
+          </button>
         )}
       </article>
       <div className="session-control-tools">
@@ -271,6 +277,7 @@ export function Sessions({ account, code, control, headingRef, onNavigate, navig
         <p>Войдите или создайте аккаунт игрока через меню «Войти». Ведущий сможет добавить вас по логину или ID.</p>
       ) : !data ? (!error && <p role="status">Загружаем сессии…</p>) : control ? (
         <SessionControl data={data} busy={busy} updateScene={(index) => submit({ index }, "scene/")}
+          revealSinger={(singerRevealed) => submit({ singerRevealed }, "scene/")}
           addPlayers={addPlayers} updateMedia={(fields) => submit(fields, "media/")} />
       ) : (
         <SessionList data={data} busy={busy} createRoom={createRoom} onNavigate={onNavigate} />

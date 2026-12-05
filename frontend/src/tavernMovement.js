@@ -1,5 +1,6 @@
 import tavernLayout from "./tavernLayout.json";
 import harborLayout from "./harborLayout.json";
+import lighthouseLayout from "./lighthouseLayout.json";
 
 function createMovement(layout) {
   const [left, right, back, front] = layout.bounds;
@@ -23,6 +24,8 @@ function createMovement(layout) {
 
   function isWalkable({ x, z }) {
     return x >= left && x <= right && z >= back && z <= front &&
+      (!layout.radius || x * x + z * z <= (layout.radius - clearance) ** 2) &&
+      !layout.circles?.some((circle) => (x - circle.x) ** 2 + (z - circle.z) ** 2 < (circle.radius + clearance) ** 2) &&
       (!layout.surfaces || footprint.every(([dx, dz]) =>
         layout.surfaces.some(({ rect: [x1, x2, z1, z2] }) =>
           x + dx * clearance >= x1 && x + dx * clearance <= x2 &&
@@ -129,3 +132,27 @@ function createMovement(layout) {
 const tavern = createMovement(tavernLayout);
 let harbor;
 export const stageMovement = (isHarbor) => isHarbor ? (harbor ??= createMovement(harborLayout)) : tavern;
+
+const lighthouseFloors = Object.fromEntries(Object.entries(lighthouseLayout.floors)
+  .map(([floor, layout]) => [floor, createMovement({ ...lighthouseLayout, ...layout })]));
+export const lighthouseLevels = Object.keys(lighthouseFloors);
+
+export function lighthouseMovement(floor) {
+  return lighthouseFloors[floor];
+}
+
+export function lighthouseStairDestination(from, to) {
+  const { layout } = lighthouseMovement(from);
+  if (!layout.circles.some((circle) => circle.to === to)) return null;
+  const destination = lighthouseMovement(to).layout;
+  const [x, z] = destination.landingFrom?.[from] ?? destination.landing;
+  return { floor: to, x, z };
+}
+
+export function lighthousePosition(player, index) {
+  const point = { floor: "lower", ...lighthouseFloors.lower.position(player, index) };
+  const movement = lighthouseMovement(point.floor);
+  if (movement.isWalkable(point)) return point;
+  const [x, z] = movement.layout.landing;
+  return { ...point, x, z };
+}

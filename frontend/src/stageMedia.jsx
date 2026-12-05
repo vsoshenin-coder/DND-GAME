@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createStageAudio } from "./stageAudio.js";
 
 export function useStageMedia({ track, volume }, effect) {
@@ -32,10 +32,15 @@ export function useStageMedia({ track, volume }, effect) {
     }
   }
 
+  const playAmbient = useCallback((id) => {
+    if (sound) audio.current?.playEffect(id);
+  }, [sound]);
+
   return {
     sound,
     soundError,
     toggleSound,
+    playAmbient,
     overlay: visual && (
       <div key={visual.at} className={`stage-effect stage-effect--${visual.id}`} aria-hidden="true"
         onAnimationEnd={() => setVisual((current) => current?.at === visual.at ? null : current)} />

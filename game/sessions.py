@@ -66,7 +66,7 @@ def room_summary(party, user):
     }
 
 
-STAGE_LAYOUTS = {"big-catfish": "tavern", "miran-harbor": "harbor"}
+STAGE_LAYOUTS = {"big-catfish": "tavern", "miran-harbor": "harbor", "lighthouse-interior": "lighthouse"}
 
 
 def stage_position(player, location):
@@ -74,20 +74,33 @@ def stage_position(player, location):
     z = getattr(player, f"{location}_z")
     if x is None or z is None:
         return None
-    return {"x": x, "z": z, "version": getattr(player, f"{location}_move")}
+    position = {"x": x, "z": z, "version": getattr(player, f"{location}_move")}
+    if location == "lighthouse":
+        position["floor"] = player.lighthouse_floor
+    return position
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=len(STAGE_LAYOUTS))
 def stage_layout(location):
     return json.loads((settings.BASE_DIR / f"frontend/src/{location}Layout.json").read_text(encoding="utf-8"))
 
 
-def walkable_stage_point(location, x, z):
+def walkable_stage_point(location, x, z, floor=None):
     if any(type(value) not in (int, float) or abs(value) > 20 or not isfinite(value) for value in (x, z)):
         return False
     layout = stage_layout(location)
+    if location == "lighthouse":
+        floors = layout["floors"]
+        if not isinstance(floor, str) or floor not in floors:
+            return False
+        layout = {**layout, **floors[floor]}
     left, right, back, front = layout["bounds"]
     clearance = layout["clearance"]
+    if "radius" in layout and x * x + z * z > (layout["radius"] - clearance) ** 2:
+        return False
+    if any((x - circle["x"]) ** 2 + (z - circle["z"]) ** 2 < (circle["radius"] + clearance) ** 2
+           for circle in layout.get("circles", ())):
+        return False
     if "surfaces" in layout:
         for dx, dz in ((0, 0), (-1, -1), (-1, 1), (1, -1), (1, 1)):
             px, pz = x + dx * clearance, z + dz * clearance
@@ -107,6 +120,8 @@ def room_data(party, user, *, private=False):
     data = room_summary(party, user)
     as_gm = data["role"] == "gm"
     data["scene"] = SHIP_SCENES[party.current_scene].public()
+    if data["scene"].get("visual") == "lighthouse-interior":
+        data["scene"]["singerRevealed"] = party.lighthouse_singer_revealed
     data["stageVersion"] = party.stage_version
     data["music"] = {"track": party.music_track, "volume": party.music_volume}
     data["effect"] = (
@@ -157,13 +172,22 @@ def move_tavern_actor(request, code):
         location = STAGE_LAYOUTS.get(visual)
         if not location or data.get("visual", "big-catfish") != visual:
             return problem("Сейчас партия в другой локации.", 409)
-        if not walkable_stage_point(location, x, z):
+        floor = data.get("floor")
+        if not walkable_stage_point(location, x, z, floor):
             return problem("Выберите свободное место для фишки.", 400)
+        if location == "lighthouse" and floor != player.lighthouse_floor:
+            stairs = stage_layout(location)["floors"][player.lighthouse_floor]["circles"]
+            if not any(circle.get("to") == floor for circle in stairs):
+                return problem("Перейдите по лестнице на соседний этаж.", 400)
         x_field, z_field, moves_field = (f"{location}_{field}" for field in ("x", "z", "move"))
         setattr(player, x_field, x)
         setattr(player, z_field, z)
         setattr(player, moves_field, getattr(player, moves_field) + 1)
-        player.save(update_fields=[x_field, z_field, moves_field])
+        fields = [x_field, z_field, moves_field]
+        if location == "lighthouse":
+            player.lighthouse_floor = floor
+            fields.append("lighthouse_floor")
+        player.save(update_fields=fields)
     return JsonResponse({"position": stage_position(player, location)})
 
 
@@ -287,16 +311,29 @@ def add_players(request, code):
 def set_scene(request, code):
     if not request.user.is_authenticated:
         return problem("Войдите в аккаунт, чтобы открыть сессию.", 401)
-    index = payload(request).get("index")
+    data = payload(request)
     with transaction.atomic():
         party = ship_parties().select_for_update(of=("self",)).filter(invite_code=code, gm=request.user).first()
         if party is None:
             return problem("Сессия недоступна для этого аккаунта.", 404)
-        if type(index) is not int or not 0 <= index < len(SHIP_SCENES):
-            return problem("Выберите сцену из списка.")
-        party.current_scene = index
+        if set(data) == {"singerRevealed"}:
+            if SHIP_SCENES[party.current_scene].visual != "lighthouse-interior":
+                return problem("Откройте сцену «Маяк и Певчий».", 409)
+            if type(data["singerRevealed"]) is not bool:
+                return problem("Выберите, показывать ли Певчего.")
+            party.lighthouse_singer_revealed = data["singerRevealed"]
+            fields = ["lighthouse_singer_revealed"]
+        else:
+            index = data.get("index")
+            if type(index) is not int or not 0 <= index < len(SHIP_SCENES):
+                return problem("Выберите сцену из списка.")
+            fields = ["current_scene"]
+            if index != party.current_scene and party.lighthouse_singer_revealed:
+                party.lighthouse_singer_revealed = False
+                fields.append("lighthouse_singer_revealed")
+            party.current_scene = index
         party.stage_version += 1
-        party.save(update_fields=["current_scene", "stage_version"])
+        party.save(update_fields=[*fields, "stage_version"])
     return JsonResponse(room_data(party, request.user, private=True))
 
 

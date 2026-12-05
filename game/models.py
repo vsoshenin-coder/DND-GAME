@@ -74,6 +74,7 @@ class Party(models.Model):
     stage_effect = models.CharField(max_length=24, blank=True)
     stage_effect_at = models.DateTimeField(blank=True, null=True)
     stage_version = models.PositiveIntegerField(default=0)
+    lighthouse_singer_revealed = models.BooleanField(default=False)
 
     def __str__(self):
         return self.name
@@ -102,6 +103,10 @@ class PartyPlayer(models.Model):
     harbor_x = models.FloatField(blank=True, null=True)
     harbor_z = models.FloatField(blank=True, null=True)
     harbor_move = models.PositiveIntegerField(default=0)
+    lighthouse_floor = models.CharField(max_length=8, default="lower")
+    lighthouse_x = models.FloatField(blank=True, null=True)
+    lighthouse_z = models.FloatField(blank=True, null=True)
+    lighthouse_move = models.PositiveIntegerField(default=0)
 
     class Meta:
         constraints = [

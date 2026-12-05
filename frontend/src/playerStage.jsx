@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { TavernView } from "./tavernView.jsx";
-import { TavernBoard } from "./tavernBoard.jsx";
+import { LighthouseBoard, TavernBoard } from "./tavernBoard.jsx";
+import { LighthouseView } from "./lighthouseView.jsx";
+import { LighthouseInteriorView } from "./lighthouseInteriorView.jsx";
 import { harborShips } from "./harborShips.js";
 import { useStageMedia } from "./stageMedia.jsx";
 
@@ -148,35 +150,54 @@ export function PlayerStage({ data, error, headingRef, account, requestSession, 
   const [panel, setPanel] = useState(null);
   const [boardScene, setBoardScene] = useState(null);
   const [selectedActor, setSelectedActor] = useState(null);
+  const [lighthouseFloor, setLighthouseFloor] = useState("lower");
   const inTavern = data.scene.visual === "big-catfish";
   const inHarbor = data.scene.visual === "miran-harbor";
-  const hasBoard = inTavern || inHarbor;
+  const inLighthouse = data.scene.visual === "lighthouse-fog";
+  const inLighthouseInterior = data.scene.visual === "lighthouse-interior";
+  const hasBoard = inTavern || inHarbor || inLighthouseInterior;
+  const hasDiorama = hasBoard || inLighthouse;
   const boardOpen = hasBoard && boardScene === data.scene.visual;
   const asGm = data.role === "gm";
   const actorId = asGm
     ? (data.players.find(({ id }) => id === selectedActor)?.id ?? data.players[0]?.id)
     : account.user.id;
   const media = useStageMedia(data.music, data.effect);
+  const soundAction = media.sound ? "Выключить звук" : "Включить звук";
   useEffect(() => { headingRef.current?.focus({ preventScroll: true }); }, [headingRef]);
   return (
-    <section className="player-stage" aria-labelledby="player-stage-title">
+    <section className={`player-stage${hasDiorama ? " player-stage--diorama" : ""}${inLighthouse || inLighthouseInterior ? " player-stage--lighthouse" : ""}`}
+      aria-labelledby="player-stage-title">
       <h1 id="player-stage-title" className="player-sr-only" ref={headingRef} tabIndex={-1}>{data.name}</h1>
+      {(inTavern || inHarbor) && <p className="tavern-name">{inHarbor ? "Пирс Мирана" : "Большой Сом"}</p>}
       {inTavern && <TavernView immersive players={data.players} playerId={actorId} onInteract={setPanel} />}
       {inHarbor && <TavernView immersive harbor players={data.players} playerId={actorId} onInteract={setPanel} />}
-      {!inTavern && !inHarbor && <p className="stage-scene-title">{data.scene.title}</p>}
+      {inLighthouse && <LighthouseView title={data.scene.title} />}
+      {inLighthouseInterior && <LighthouseInteriorView title={data.scene.title}
+        singerRevealed={data.scene.singerRevealed} playAmbient={media.playAmbient}
+        players={data.players} playerId={actorId} onFloorChange={setLighthouseFloor}
+        moveActor={(point) => moveOwnActor(point, actorId)} />}
+      {!hasDiorama && <p className="stage-scene-title">{data.scene.title}</p>}
       {media.overlay}
-      {boardOpen && (
+      {boardOpen && inLighthouseInterior && (
+        <LighthouseBoard floor={lighthouseFloor} onFloorChange={setLighthouseFloor}
+          players={data.players} playerId={actorId} onSelectPlayer={asGm ? setSelectedActor : undefined}
+          onMove={(point) => moveOwnActor(point, actorId)} onClose={() => setBoardScene(null)} />
+      )}
+      {boardOpen && !inLighthouseInterior && (
         <TavernBoard key={data.scene.visual} harbor={inHarbor} players={data.players} playerId={actorId}
           onSelectPlayer={asGm ? setSelectedActor : undefined}
           onMove={(point) => moveOwnActor(point, actorId)} onClose={() => setBoardScene(null)} />
       )}
       {error && <p className="player-stage-status session-error" role="alert">{error}</p>}
       <div className="player-hud" aria-label="Действия игрока">
-        <button type="button" className="player-hud-sound" aria-pressed={media.sound} onClick={media.toggleSound}>
-          {media.sound ? "Выключить звук" : "Включить звук"}
+        <button type="button" className="player-hud-sound" aria-pressed={media.sound} aria-label={soundAction} onClick={media.toggleSound}>
+          {hasDiorama ? "Звук" : soundAction}
         </button>
         {hasBoard && <button type="button" className="player-hud-map" aria-expanded={boardOpen}
-          onClick={() => setBoardScene(boardOpen ? null : data.scene.visual)}>{inHarbor ? "План гавани" : "План зала"}</button>}
+          onClick={() => setBoardScene(boardOpen ? null : data.scene.visual)}>
+          {inLighthouseInterior ? "План маяка" : inHarbor ? "План гавани" : "План зала"}
+        </button>}
         <button type="button" className="player-hud-note" onClick={() => setPanel("note")}>Журнал</button>
         <button type="button" className="player-hud-sheet" disabled={!actorId} onClick={() => setPanel("character")}>
           Лист героя

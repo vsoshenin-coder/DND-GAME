@@ -29,6 +29,66 @@ class ShipSessionTests(TestCase):
         cls.other = users.create_user(username="navigator")
         cls.stranger = users.create_user(username="visitor")
 
+    def test_only_the_gm_can_reveal_the_lighthouse_singer(self):
+        party = Party.objects.create(adventure=Adventure.objects.get(slug="last-tide"), gm=self.gm, name="Маяк")
+        party.join(self.player)
+        paths = {"code": party.invite_code}
+        scene = reverse("session_scene", kwargs=paths)
+        detail = reverse("session_detail", kwargs=paths)
+
+        self.client.force_login(self.gm)
+        self.assertEqual(self.client.post(scene, {"singerRevealed": True}, content_type="application/json").status_code, 409)
+        response = self.client.post(scene, {"index": 5}, content_type="application/json")
+        self.assertEqual(response.json()["scene"]["visual"], "lighthouse-interior")
+        self.assertFalse(response.json()["scene"]["singerRevealed"])
+        self.assertEqual(self.client.post(scene, {"singerRevealed": "true"}, content_type="application/json").status_code, 400)
+
+        self.client.force_login(self.player)
+        self.assertEqual(self.client.post(scene, {"singerRevealed": True}, content_type="application/json").status_code, 404)
+        self.assertFalse(self.client.get(detail).json()["scene"]["singerRevealed"])
+        self.client.force_login(self.gm)
+        response = self.client.post(scene, {"singerRevealed": True}, content_type="application/json")
+        self.assertTrue(response.json()["scene"]["singerRevealed"])
+
+        self.client.force_login(self.player)
+        self.assertTrue(self.client.get(detail).json()["scene"]["singerRevealed"])
+        self.client.force_login(self.gm)
+        self.client.post(scene, {"index": 4}, content_type="application/json")
+        response = self.client.post(scene, {"index": 5}, content_type="application/json")
+        self.assertFalse(response.json()["scene"]["singerRevealed"])
+
+    def test_lighthouse_positions_include_floor_and_reject_wall_and_stairwell(self):
+        party = Party.objects.create(adventure=Adventure.objects.get(slug="last-tide"), gm=self.gm, name="Маяк", current_scene=5)
+        party.join(self.player)
+        party.join(self.other)
+        paths = {"code": party.invite_code}
+        move = reverse("session_tavern_position", kwargs=paths)
+        detail = reverse("session_detail", kwargs=paths)
+        self.client.force_login(self.player)
+        self.assertIsNone(self.client.get(detail).json()["players"][0]["position"])
+
+        payload = {"visual": "lighthouse-interior", "x": 0.6, "z": 1.65}
+        self.assertEqual(self.client.post(move, payload, content_type="application/json").status_code, 400)
+        for invalid in [{"floor": "roof"}, {"x": 3.04}, {"x": 0.4, "z": 0.5}]:
+            response = self.client.post(move, {**payload, "floor": "upper", **invalid}, content_type="application/json")
+            self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.client.post(move, {**payload, "floor": "lantern"}, content_type="application/json").status_code, 400)
+
+        response = self.client.post(move, {**payload, "floor": "lower", "playerId": self.other.pk}, content_type="application/json")
+        self.assertEqual(response.json()["position"], {"floor": "lower", "x": 0.6, "z": 1.65, "version": 1})
+        self.client.force_login(self.gm)
+        response = self.client.post(move, {**payload, "floor": "upper", "playerId": self.player.pk}, content_type="application/json")
+        self.assertEqual(response.json()["position"], {"floor": "upper", "x": 0.6, "z": 1.65, "version": 2})
+        self.client.force_login(self.other)
+        positions = {entry["id"]: entry["position"] for entry in self.client.get(detail).json()["players"]}
+        self.assertIsNone(positions[self.other.pk])
+        self.assertEqual(positions[self.player.pk], response.json()["position"])
+        self.client.force_login(self.player)
+        self.assertEqual(self.client.post(move, {**payload, "floor": "lantern", "x": 0.15, "z": -0.54},
+                                          content_type="application/json").status_code, 400)
+        response = self.client.post(move, {**payload, "floor": "lantern", "x": -0.92, "z": 1.58}, content_type="application/json")
+        self.assertEqual(response.json()["position"], {"floor": "lantern", "x": -0.92, "z": 1.58, "version": 3})
+
     def test_invited_players_can_read_only_the_published_scene(self):
         sessions = reverse("session_list")
         self.assertEqual(self.client.get(sessions).status_code, 401)

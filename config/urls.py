@@ -7,12 +7,21 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
 
-def homepage(request, **_route_params):
+def frontend_page(filename):
     try:
-        page = (settings.FRONTEND_DIST / "index.html").open("rb")
+        page = (settings.FRONTEND_DIST / filename).open("rb")
     except FileNotFoundError as error:
         raise Http404("Сначала соберите фронтенд командой npm run build в каталоге frontend.") from error
     return FileResponse(page, content_type="text/html; charset=utf-8")
+
+
+def homepage(request, **_route_params):
+    return frontend_page("index.html")
+
+
+@require_safe
+def sketch_room(request):
+    return frontend_page("sketch-room.html")
 
 
 @never_cache
@@ -32,6 +41,7 @@ def local_preview(request, model):
 
 urlpatterns = [
     path("", homepage, name="homepage"),
+    path("sketch-room/", sketch_room, name="sketch_room"),
     path("catalog/", homepage, name="catalog"),
     path("catalog/<slug:adventure_id>/", homepage, name="catalog_adventure"),
     path("catalog/<slug:adventure_id>/party/", homepage, name="party_setup"),

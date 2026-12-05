@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#e9ddc7">
+    <meta name="description" content="Рисованная комната, в которой можно менять ракурс, открывать ставни и рассматривать вещи.">
+    <title>Комната у окна</title>
+  </head>
+  <body>
+    <main class="room">
+      <header class="room-title">
+        <h1>Комната<br>у окна</h1>
+      </header>
+      <div id="view" class="view" tabindex="0" role="region" aria-label="Трёхмерная комната. Стрелки меняют ракурс." aria-describedby="hint">
+        <p id="unavailable" class="unavailable" hidden>Для просмотра комнаты нужен браузер с поддержкой WebGL.</p>
+      </div>
+      <footer class="room-controls">
+        <p id="hint">Потяни сцену, чтобы сменить ракурс</p>
+        <div class="toolbar">
+          <div class="views" role="group" aria-label="Ракурс">
+            <button type="button" data-view="room" aria-pressed="true">Комната</button>
+            <button type="button" data-view="desk" aria-pressed="false">У стола</button>
+            <button type="button" data-view="window" aria-pressed="false">У окна</button>
+          </div>
+          <div class="objects" role="group" aria-label="Предметы">
+            <button type="button" id="shutters" aria-pressed="true">Закрыть ставни</button>
+            <button type="button" id="letter" aria-pressed="false">Письмо</button>
+          </div>
+        </div>
+      </footer>
+      <dialog id="letter-note" aria-labelledby="letter-title">
+        <form method="dialog"><button type="submit" class="close" aria-label="Закрыть письмо">×</button></form>
+        <h2 id="letter-title">Записка</h2>
+        <p>Если вернёшься раньше меня, открой ставни. К вечеру солнце достаёт до самого края стола.</p>
+      </dialog>
+    </main>
+    <script type="module" src="/src/sketchRoom.js"></script>
+  </body>
+</html>

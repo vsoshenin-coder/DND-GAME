@@ -6,11 +6,12 @@ import fishingUrl from "./assets/miran-fishing.glb?url";
 export const harborShips = [
   {
     url: pirateUrl, position: [4.7, -11.77], length: 13.8, yaw: Math.PI / 2, waterline: 20,
+    moorings: [[0.75, 0.32, -7.65], [8.7, 0.32, -7.65]],
     title: "Pirate Ship for Battle", author: "daydev",
     source: "https://sketchfab.com/3d-models/pirate-ship-for-battle-df4c3435b1804be2ab22751982dd3602",
   },
   {
-    url: drakkarUrl, position: [4.35, 16.45], length: 11.2, yaw: -Math.PI / 2, waterline: -0.68,
+    url: drakkarUrl, position: [4.35, 16.45], length: 11.2, yaw: -Math.PI / 2, waterline: -0.68, shadeLift: 0.155,
     title: "Viking Drakkar Ship", author: "Ismaele.Giraldo",
     source: "https://sketchfab.com/3d-models/viking-drakkar-ship-1bc700e554e949b5b668cef84cc69f0c",
   },
